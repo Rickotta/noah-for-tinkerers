@@ -62,9 +62,18 @@ pub struct TriageResult {
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
-    #[default]
     Anthropic,
+    #[default]
     OpenAi,
+}
+
+impl Provider {
+    pub fn setting_value(self) -> &'static str {
+        match self {
+            Self::Anthropic => "anthropic",
+            Self::OpenAi => "openai",
+        }
+    }
 }
 
 #[derive(Clone)]

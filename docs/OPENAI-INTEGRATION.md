@@ -21,9 +21,11 @@ Reference: https://platform.openai.com/docs/guides/function-calling and https://
 
 ## Configuration
 
-Select **OpenAI** in setup or Settings after setting `OPENAI_API_KEY` in the
-desktop application's launch environment. The selected provider is saved in
-the journal settings. The OpenAI key is held in memory for the current launch.
+New installations default to **OpenAI**. Set `OPENAI_API_KEY` in the desktop
+application's launch environment. Existing installations retain their saved
+provider or default to **Anthropic (Claude)** if they predate provider
+selection. You can switch providers from setup or Settings. The provider is
+saved in the journal settings. The OpenAI key is held in memory for the current launch.
 `NOAH_OPENAI_MODEL` and `NOAH_OPENAI_AUX_MODEL` override the defaults
 (`gpt-5.4` and `gpt-5.4-mini`). Use Responses API models that default to no reasoning, with
 function calling for the main model. Legacy Anthropic environment overrides

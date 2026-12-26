@@ -71,12 +71,21 @@ fn load_anthropic_auth(app_dir: &std::path::Path) -> AuthMode {
     AuthMode::ApiKey(std::env::var("ANTHROPIC_API_KEY").unwrap_or_default())
 }
 
-fn provider_from_setting(value: &str) -> Provider {
-    if value == "openai" {
-        Provider::OpenAi
-    } else {
-        Provider::Anthropic
-    }
+fn initialize_provider(
+    db: &rusqlite::Connection,
+    legacy_install: bool,
+) -> anyhow::Result<Provider> {
+    let provider = match journal::get_setting(db, "llm_provider")?.as_deref() {
+        Some("anthropic") => return Ok(Provider::Anthropic),
+        Some("openai") => return Ok(Provider::OpenAi),
+        _ if legacy_install => Provider::Anthropic,
+        _ => Provider::default(),
+    };
+
+    // Save the initial choice before the new journal can be mistaken for a
+    // legacy install on the next launch.
+    journal::set_setting(db, "llm_provider", provider.setting_value())?;
+    Ok(provider)
 }
 
 fn load_provider_auth(provider: Provider, app_dir: &std::path::Path, openai_key: &str) -> AuthMode {
@@ -269,6 +278,7 @@ pub fn run() {
             migrate_old_data_dir(&app_dir);
 
             let db_path = app_dir.join("journal.db");
+            let legacy_install = db_path.exists() || app_dir.join("api_key.txt").exists();
             let db_path_str = db_path.to_str().expect("Invalid database path");
 
             // Try to open the database; if corrupted, back it up and start fresh.
@@ -286,12 +296,7 @@ pub fn run() {
                 }
             };
 
-            let provider = journal::get_setting(&db, "llm_provider")
-                .ok()
-                .flatten()
-                .as_deref()
-                .map(provider_from_setting)
-                .unwrap_or_default();
+            let provider = initialize_provider(&db, legacy_install)?;
 
             // Wrap DB in Arc<Mutex<>> early so tools can share it.
             let db_arc = Arc::new(Mutex::new(db));
@@ -468,32 +473,51 @@ mod tests {
     use std::fs;
 
     #[test]
+    fn new_install_defaults_to_openai_and_reuses_the_saved_choice() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("journal.db");
+        let db_path = db_path.to_str().unwrap();
+        let db = journal::init_db(db_path).unwrap();
+        let provider = initialize_provider(&db, false).unwrap();
+        let client = LlmClient::with_auth(load_provider_auth(provider, tmp.path(), "only-openai"));
+        assert!(matches!(client.provider(), Provider::OpenAi));
+        assert!(client.has_auth());
+        assert!(!tmp.path().join("api_key.txt").exists());
+
+        drop(db);
+        let reopened = journal::init_db(db_path).unwrap();
+        assert!(matches!(
+            initialize_provider(&reopened, true).unwrap(),
+            Provider::OpenAi
+        ));
+
+        journal::set_setting(&reopened, "llm_provider", Provider::Anthropic.setting_value()).unwrap();
+        assert!(matches!(
+            initialize_provider(&reopened, false).unwrap(),
+            Provider::Anthropic
+        ));
+    }
+
+    #[test]
     fn legacy_and_openai_credentials_stay_separate() {
         let tmp = tempfile::tempdir().unwrap();
         let db_path = tmp.path().join("journal.db");
         let db_path = db_path.to_str().unwrap();
         let db = journal::init_db(db_path).unwrap();
         fs::write(tmp.path().join("api_key.txt"), " sk-ant-test ").unwrap();
-        let read_provider = |db: &rusqlite::Connection| {
-            journal::get_setting(db, "llm_provider")
-                .unwrap()
-                .as_deref()
-                .map(provider_from_setting)
-                .unwrap_or_default()
-        };
         assert!(matches!(
-            load_provider_auth(read_provider(&db), tmp.path(), "openai-test"),
+            load_provider_auth(initialize_provider(&db, true).unwrap(), tmp.path(), "openai-test"),
             AuthMode::ApiKey(key) if key == "sk-ant-test"
         ));
         journal::set_setting(&db, "llm_provider", "openai").unwrap();
         drop(db);
         let reopened = journal::init_db(db_path).unwrap();
         assert!(matches!(
-            load_provider_auth(read_provider(&reopened), tmp.path(), "openai-test"),
+            load_provider_auth(initialize_provider(&reopened, true).unwrap(), tmp.path(), "openai-test"),
             AuthMode::OpenAi(key) if key == "openai-test"
         ));
         assert!(!LlmClient::with_auth(load_provider_auth(
-            read_provider(&reopened), tmp.path(), ""
+            initialize_provider(&reopened, true).unwrap(), tmp.path(), ""
         )).has_auth());
         assert_eq!(fs::read_to_string(tmp.path().join("api_key.txt")).unwrap(), " sk-ant-test ");
     }

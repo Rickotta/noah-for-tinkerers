@@ -15,9 +15,11 @@ pnpm install
 
 Run in development mode:
 ```bash
-export ANTHROPIC_API_KEY="your-key"   # or paste it in the app's setup screen
+export OPENAI_API_KEY="your-key"
 pnpm --filter @noah/desktop tauri dev
 ```
+
+To use Claude instead, choose **Anthropic (Claude)** in Noah and configure its key in the app or via `ANTHROPIC_API_KEY`.
 
 Or on macOS: `./run_mac.sh`
 

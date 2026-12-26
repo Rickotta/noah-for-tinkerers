@@ -9,7 +9,7 @@
 open-source, bring-your-own-key build of Noah: a desktop app that diagnoses and resolves
 computer problems in plain English, with a safety harness around every action.
 
-You bring an Anthropic API key; Noah talks to Claude directly from your machine. No
+You bring an API key; Noah talks directly to OpenAI or Anthropic from your machine. No
 subscription and no account — just the app, your key, and your computer.
 
 > **Why not just point Claude or Codex at your machine?** Raw models have no guardrails —
@@ -91,10 +91,12 @@ it yourself in a couple of minutes; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ### Bring your own API key
 
-Choose the provider in setup or **Settings**. For Anthropic, paste your Claude API key
-or set `ANTHROPIC_API_KEY` before launching Noah. Existing installs default to Anthropic.
+New installations default to OpenAI. Set `OPENAI_API_KEY` in Noah's launch
+environment to get started. Existing installations keep their saved provider or
+continue using Claude if they predate provider selection. To use Claude, select
+**Anthropic (Claude)** in setup or **Settings**, then paste your Anthropic API key
+or set `ANTHROPIC_API_KEY` before launch.
 
-For OpenAI, set `OPENAI_API_KEY` in Noah's launch environment and choose **OpenAI**.
 Noah keeps the OpenAI key in memory for that run. It sends chat messages and relevant
 diagnostic data to the selected provider. OpenAI requests use the Responses API with
 `store: false`.

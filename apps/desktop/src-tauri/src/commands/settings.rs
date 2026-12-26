@@ -15,11 +15,7 @@ pub async fn set_llm_provider(state: State<'_, AppState>, provider: Provider) ->
     let mut orch = state.orchestrator.lock().await;
     if orch.provider() != provider {
         let conn = state.db.lock().await;
-        let value = match provider {
-            Provider::Anthropic => "anthropic",
-            Provider::OpenAi => "openai",
-        };
-        journal::set_setting(&conn, "llm_provider", value)
+        journal::set_setting(&conn, "llm_provider", provider.setting_value())
             .map_err(|e| format!("Failed to save provider: {e}"))?;
         orch.set_auth(crate::load_provider_auth(provider, &state.app_dir, &state.openai_api_key));
     }
