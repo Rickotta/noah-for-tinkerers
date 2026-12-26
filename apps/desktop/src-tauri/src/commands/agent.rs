@@ -403,11 +403,9 @@ async fn run_agent_turn(
         journal::session_needs_title(&conn, &session_id).unwrap_or(false)
     };
 
+    let mut orchestrator = state.orchestrator.lock().await;
     let title_handle = if needs_title {
-        let llm = {
-            let orch = state.orchestrator.lock().await;
-            orch.llm_clone()
-        };
+        let llm = orchestrator.llm_clone();
         let msg = message.clone();
         let sid = session_id.clone();
         let db: Arc<Mutex<rusqlite::Connection>> = Arc::clone(&state.db);
@@ -423,7 +421,6 @@ async fn run_agent_turn(
         None
     };
 
-    let mut orchestrator = state.orchestrator.lock().await;
     let result = orchestrator
         .send_message(&session_id, &message, &app_handle, &state.db)
         .await

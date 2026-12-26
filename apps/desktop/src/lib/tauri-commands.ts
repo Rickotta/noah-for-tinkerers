@@ -242,6 +242,16 @@ export async function getSessionSummary(sessionId: string): Promise<string> {
   return await invoke<string>("get_session_summary", { sessionId });
 }
 
+export type LlmProvider = "anthropic" | "openai";
+
+export async function getLlmProvider(): Promise<LlmProvider> {
+  return invoke<LlmProvider>("get_llm_provider");
+}
+
+export async function setLlmProvider(provider: LlmProvider): Promise<boolean> {
+  return invoke<boolean>("set_llm_provider", { provider });
+}
+
 export async function hasApiKey(): Promise<boolean> {
   return await invoke<boolean>("has_api_key");
 }
@@ -250,8 +260,8 @@ export async function setApiKey(apiKey: string): Promise<void> {
   await invoke<void>("set_api_key", { apiKey });
 }
 
-export async function getAuthMode(): Promise<"api_key"> {
-  return await invoke<"api_key">("get_auth_mode");
+export async function getAuthMode(): Promise<"api_key" | "openai_api_key"> {
+  return await invoke<"api_key" | "openai_api_key">("get_auth_mode");
 }
 
 export async function clearAuth(): Promise<void> {

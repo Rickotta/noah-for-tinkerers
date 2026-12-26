@@ -77,10 +77,10 @@
     "key": {
       "eyebrow": "Bring your own key",
       "title": "Add your Anthropic API key",
+      "providerTitle": "Set up your AI provider",
       "subtitle": "Noah runs on your own Anthropic API key — it's stored locally on this device and used only to talk to Anthropic. You pay Anthropic directly, just for what you use.",
       "where": "Don't have one yet? Create a key in the Anthropic Console under Settings → API keys.",
       "getKey": "Get an API key",
-      "soon": "Support for OpenAI and other providers is coming soon.",
       "save": "Save key & continue"
     },
     "eyebrow": "Get started",
@@ -199,6 +199,10 @@
     "privacy": "Privacy",
     "shareUsage": "Share anonymous usage statistics",
     "shareUsageDesc": "Sends a single anonymous event when an issue is fixed. No account, no personal data, no identifiers — just a count. Turn this off any time.",
+    "modelProvider": "AI provider",
+    "providerLoading": "Loading provider…",
+    "providerLoadError": "Could not load the AI provider.",
+    "openAiKeyDesc": "Set OPENAI_API_KEY in Noah’s launch environment and restart the app. Noah sends chat messages and relevant diagnostic results to OpenAI using your key.",
     "apiKeyDesc": "Noah uses your own Anthropic API key. Paste it below; it's stored locally on this device and used only to talk to Anthropic.",
     "apiKeyPlaceholder": "sk-ant-…",
     "apiKeySet": "Key set",

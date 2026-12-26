@@ -53,7 +53,7 @@ function App() {
       .listSessions()
       .then((sessions) => setNeedsSetup(sessions.length === 0))
       .catch(() => setNeedsSetup(false));
-    // BYOK key gate: Noah runs on the user's own Anthropic key. Treat a probe
+    // BYOK key gate: Noah uses the selected provider’s credential. Treat a probe
     // failure as "no key" so a brand-new user lands on the key screen rather
     // than in a chat whose first LLM call would fail.
     commands

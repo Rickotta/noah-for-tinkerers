@@ -147,7 +147,7 @@ pub async fn run_prompt_flow(prompt: &str, max_turns: usize) -> Result<PromptRun
         playbook_registry,
     )));
 
-    let auth = super::load_auth(&app_dir);
+    let auth = super::load_anthropic_auth(&app_dir);
     let llm = LlmClient::with_auth(auth);
     if !llm.has_auth() {
         return Err(anyhow!(

@@ -1,6 +1,6 @@
 # OpenAI integration — implementation and acceptance plan
 
-Status: design only; no runtime behavior modified. Scope: add selectable native OpenAI API support while preserving Anthropic support, tool routing, journal and approval gates. No new diagnostic or remote-control features.
+Status: implementation on the `openai-integration` branch. Scope: add selectable native OpenAI API support while preserving Anthropic support, tool routing, journal and approval gates. No new diagnostic or remote-control features.
 
 ## Implementation
 - `apps/desktop/src-tauri/src/agent/llm_client.rs`: introduce explicit provider selection and a provider-specific request/response transport. Preserve the existing internal Message, ContentBlock, ToolDef and Response interfaces where possible. Convert system instructions, text, function definitions (JSON Schema), function calls and their corresponding results to the OpenAI Responses API. Preserve all call IDs, ordering and error results. Validate names and arguments before passing them to the existing orchestrator. Never execute commands in provider code.
@@ -19,4 +19,12 @@ Status: design only; no runtime behavior modified. Scope: add selectable native 
 
 Reference: https://platform.openai.com/docs/guides/function-calling and https://platform.openai.com/docs/api-reference/responses.
 
-Initial environment check: GitHub connector can read/write the fork; this executor did not have cargo/rustc and the HTTPS clone failed certificate validation. Do not disable TLS validation. Implementation and compilation remain pending on a properly configured development runner.
+## Configuration
+
+Select **OpenAI** in setup or Settings after setting `OPENAI_API_KEY` in the
+desktop application's launch environment. The selected provider is saved in
+the journal settings. The OpenAI key is held in memory for the current launch.
+`NOAH_OPENAI_MODEL` and `NOAH_OPENAI_AUX_MODEL` override the defaults
+(`gpt-5.4` and `gpt-5.4-mini`). Use Responses API models that default to no reasoning, with
+function calling for the main model. Legacy Anthropic environment overrides
+apply in Claude mode.

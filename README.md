@@ -89,13 +89,20 @@ Noah keeps itself up to date after install.
 Don't trust a binary? You don't have to. This is the whole app — read every line, or build
 it yourself in a couple of minutes; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-### Bring your own Anthropic key
+### Bring your own API key
 
-Open **Settings** and paste an Anthropic key (it starts with `sk-ant-`) — or set
-`ANTHROPIC_API_KEY` before launching. Your key is stored locally on your device and used
-only to authenticate your own calls to Anthropic. The app has no accounts and no paywall;
-the only other network calls are an update check and an anonymous, opt-out usage ping
-(toggle it off in Settings).
+Choose the provider in setup or **Settings**. For Anthropic, paste your Claude API key
+or set `ANTHROPIC_API_KEY` before launching Noah. Existing installs default to Anthropic.
+
+For OpenAI, set `OPENAI_API_KEY` in Noah's launch environment and choose **OpenAI**.
+Noah keeps the OpenAI key in memory for that run. It sends chat messages and relevant
+diagnostic data to the selected provider. OpenAI requests use the Responses API with
+`store: false`.
+
+The OpenAI defaults are `gpt-5.4` for conversation and `gpt-5.4-mini` for titles,
+summaries and diagnostics. Override them with `NOAH_OPENAI_MODEL` and
+`NOAH_OPENAI_AUX_MODEL` before launch. Use Responses API models that default to no reasoning and support the required
+output budget and, for conversation, function calling.
 
 ## Safety
 
@@ -104,7 +111,7 @@ the only other network calls are an update check and an anonymous, opt-out usage
 - **Flags risky actions** — `rm`, `sudo`, disk formatting, and similar commands require explicit approval with a plain-language explanation
 - **Logs everything** — every action is recorded in a session journal you can review
 - **Hard limits** — the catastrophic operations (wiping your home folder or keychains, erasing a disk) are blocked outright and can't be approved away; everything else risky is gated behind your explicit approval
-- **Your key stays yours** — stored locally and used only to authenticate your own calls to Anthropic; it's never sent to a Noah server
+- **Your key stays yours** — Noah uses your key only to authenticate requests to the configured provider
 
 ## Design notes
 

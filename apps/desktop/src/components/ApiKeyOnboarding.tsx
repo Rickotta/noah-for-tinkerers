@@ -1,9 +1,10 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { ArrowRight, ExternalLink, KeyRound } from "lucide-react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { NoahIcon } from "./NoahIcon";
 import { useLocale } from "../i18n";
 import * as commands from "../lib/tauri-commands";
+import { ProviderSelect } from "./ProviderSelect";
 
 const CONSOLE_URL = "https://console.anthropic.com/settings/keys";
 
@@ -12,21 +13,37 @@ interface ApiKeyOnboardingProps {
   onComplete: () => void;
 }
 
-/**
- * First-run key gate (BYOK). Noah runs on the user's own Anthropic API key, so
- * before the first chat (which would otherwise hit the LLM with no key) we ask
- * for one. This is the BYOK analog of the paid app's paywall moment: instead of
- * "start a subscription", it's "paste your key" — with a pointer to where to get
- * one and a note that other providers are coming. Reuses the same save +
- * validation as the Settings key card (no forked logic).
- */
+/** First-run provider and credential setup. */
 export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
   const { t } = useLocale();
+  const [provider, setProvider] = useState<commands.LlmProvider | null>(null);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    commands.getLlmProvider()
+      .then(setProvider)
+      .catch(() => setError(t("settings.providerLoadError")));
+  }, [t]);
+
+  async function changeProvider(next: commands.LlmProvider) {
+    setSaving(true);
+    setError(null);
+    setValue("");
+    try {
+      const configured = await commands.setLlmProvider(next);
+      setProvider(next);
+      if (configured) onComplete();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   const handleSave = useCallback(async () => {
+    if (provider !== "anthropic" || saving) return;
     setError(null);
     const trimmed = value.trim();
     if (!trimmed) {
@@ -45,7 +62,7 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
       setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
-  }, [value, t, onComplete]);
+  }, [provider, saving, value, t, onComplete]);
 
   return (
     <div
@@ -76,39 +93,44 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
                 <KeyRound size={12} style={{ marginRight: 4, verticalAlign: "-1px" }} />
                 {t("onboarding.key.eyebrow")}
               </span>
-              <h1 className="text-title font-bold text-text-primary">{t("onboarding.key.title")}</h1>
+              <h1 className="text-title font-bold text-text-primary">{t("onboarding.key.providerTitle")}</h1>
               <p className="text-body text-text-muted mt-2 leading-relaxed">
-                {t("onboarding.key.subtitle")}
+                {t(provider === "openai" ? "settings.openAiKeyDesc" : "onboarding.key.subtitle")}
               </p>
             </div>
 
             <div className="card-soft px-5 py-5">
-              <input
-                type="password"
-                value={value}
-                autoFocus
-                onChange={(e) => {
-                  setValue(e.target.value);
-                  setError(null);
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleSave();
-                }}
-                placeholder={t("settings.apiKeyPlaceholder")}
-                className="w-full px-4 py-2.5 rounded-input bg-bg-input border border-border-primary text-sm text-text-primary placeholder-text-muted outline-none focus:border-border-focus transition-colors"
-              />
+              <ProviderSelect provider={provider} disabled={saving} onChange={changeProvider} />
+              {provider === "anthropic" && (
+                <>
+                  <input
+                    type="password"
+                    value={value}
+                    autoFocus
+                    onChange={(e) => {
+                      setValue(e.target.value);
+                      setError(null);
+                    }}
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") handleSave();
+                    }}
+                    placeholder={t("settings.apiKeyPlaceholder")}
+                    className="w-full px-4 py-2.5 rounded-input bg-bg-input border border-border-primary text-sm text-text-primary placeholder-text-muted outline-none focus:border-border-focus transition-colors"
+                  />
+                  <button
+                    onClick={handleSave}
+                    disabled={saving}
+                    className="btn-launch w-full mt-3 inline-flex items-center justify-center gap-2 rounded-btn px-5 py-3 text-body font-semibold cursor-pointer disabled:opacity-60"
+                  >
+                    {saving ? t("settings.apiKeySaving") : t("onboarding.key.save")}
+                    {!saving && <ArrowRight size={16} />}
+                  </button>
+                </>
+              )}
               {error && <p className="text-caption text-accent-red mt-2">{error}</p>}
-              <button
-                onClick={handleSave}
-                disabled={saving}
-                className="btn-launch w-full mt-3 inline-flex items-center justify-center gap-2 rounded-btn px-5 py-3 text-body font-semibold cursor-pointer disabled:opacity-60"
-              >
-                {saving ? t("settings.apiKeySaving") : t("onboarding.key.save")}
-                {!saving && <ArrowRight size={16} />}
-              </button>
             </div>
 
-            <div className="mt-5 flex flex-col items-center gap-2 text-center">
+            {provider === "anthropic" && <div className="mt-5 flex flex-col items-center gap-2 text-center">
               <p className="text-caption text-text-muted leading-relaxed">{t("onboarding.key.where")}</p>
               <button
                 onClick={() => openUrl(CONSOLE_URL).catch(() => {})}
@@ -117,8 +139,7 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
                 {t("onboarding.key.getKey")}
                 <ExternalLink size={13} />
               </button>
-              <p className="text-micro text-text-muted mt-1">{t("onboarding.key.soon")}</p>
-            </div>
+            </div>}
           </div>
         </div>
       </div>

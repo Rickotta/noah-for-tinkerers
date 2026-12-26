@@ -1,9 +1,30 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::agent::llm_client::AuthMode;
+use crate::agent::llm_client::{AuthMode, Provider};
 use crate::safety::journal;
 use crate::AppState;
+
+#[tauri::command]
+pub async fn get_llm_provider(state: State<'_, AppState>) -> Result<Provider, String> {
+    Ok(state.orchestrator.lock().await.provider())
+}
+
+#[tauri::command]
+pub async fn set_llm_provider(state: State<'_, AppState>, provider: Provider) -> Result<bool, String> {
+    let mut orch = state.orchestrator.lock().await;
+    if orch.provider() != provider {
+        let conn = state.db.lock().await;
+        let value = match provider {
+            Provider::Anthropic => "anthropic",
+            Provider::OpenAi => "openai",
+        };
+        journal::set_setting(&conn, "llm_provider", value)
+            .map_err(|e| format!("Failed to save provider: {e}"))?;
+        orch.set_auth(crate::load_provider_auth(provider, &state.app_dir, &state.openai_api_key));
+    }
+    Ok(orch.has_api_key())
+}
 
 #[tauri::command]
 pub async fn has_api_key(state: State<'_, AppState>) -> Result<bool, String> {
@@ -13,11 +34,13 @@ pub async fn has_api_key(state: State<'_, AppState>) -> Result<bool, String> {
 
 #[tauri::command]
 pub async fn set_api_key(state: State<'_, AppState>, api_key: String) -> Result<(), String> {
-    // Save to disk so it persists across restarts.
-    crate::save_api_key(&state.app_dir, &api_key)?;
-
-    // Update the in-memory LLM client.
     let mut orch = state.orchestrator.lock().await;
+    if orch.provider() != Provider::Anthropic
+        || (!state.openai_api_key.is_empty() && api_key.trim() == state.openai_api_key)
+    {
+        return Err("Configure OpenAI credentials with OPENAI_API_KEY.".into());
+    }
+    crate::save_api_key(&state.app_dir, &api_key)?;
     orch.set_api_key(api_key);
 
     Ok(())
@@ -31,8 +54,11 @@ pub async fn get_auth_mode(state: State<'_, AppState>) -> Result<String, String>
 
 #[tauri::command]
 pub async fn clear_auth(state: State<'_, AppState>) -> Result<(), String> {
-    crate::clear_auth_files(&state.app_dir);
     let mut orch = state.orchestrator.lock().await;
+    if orch.provider() == Provider::OpenAi {
+        return Err("Remove OPENAI_API_KEY from the launch environment and restart Noah.".into());
+    }
+    crate::clear_auth_files(&state.app_dir);
     orch.set_auth(AuthMode::ApiKey(String::new()));
     Ok(())
 }

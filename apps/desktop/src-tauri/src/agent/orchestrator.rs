@@ -11,7 +11,7 @@ use uuid::Uuid;
 use noah_tools::SafetyTier;
 
 use crate::agent::llm_client::{
-    is_context_limit_error, AuthMode, ContentBlock, LlmClient, Message, MessageContent,
+    is_context_limit_error, AuthMode, ContentBlock, LlmClient, Message, MessageContent, Provider,
     ResponseBlock,
 };
 use crate::agent::prompts;
@@ -226,6 +226,10 @@ impl Orchestrator {
         self.llm.auth()
     }
 
+    pub fn provider(&self) -> Provider {
+        self.llm.provider()
+    }
+
     pub fn auth_mode_name(&self) -> &str {
         self.llm.auth_mode_name()
     }
@@ -396,7 +400,8 @@ impl Orchestrator {
                 app_handle,
                 "llm_request",
                 &format!(
-                    "Calling Claude with {} messages, {} tools",
+                    "Calling {} with {} messages, {} tools",
+                    self.llm.provider_name(),
                     messages.len(),
                     tool_defs.len()
                 ),
@@ -1315,6 +1320,89 @@ mod tests {
             Arc::new(Mutex::new(conn)),
             std::path::PathBuf::from("/tmp/test-knowledge"),
         )
+    }
+
+    #[tokio::test]
+    async fn openai_tool_call_still_requires_approval() {
+        use wiremock::{
+            matchers::{body_string_contains, path},
+            Mock, MockServer, ResponseTemplate,
+        };
+
+        struct ApprovalTool;
+        #[async_trait::async_trait]
+        impl noah_tools::Tool for ApprovalTool {
+            fn name(&self) -> &str {
+                "test_approval"
+            }
+            fn description(&self) -> &str {
+                "Test approval"
+            }
+            fn input_schema(&self) -> Value {
+                json!({"type":"object","properties":{}})
+            }
+            fn safety_tier(&self) -> SafetyTier {
+                SafetyTier::NeedsApproval
+            }
+            async fn execute(&self, _: &Value) -> Result<noah_tools::ToolResult> {
+                panic!("A denied tool must never execute");
+            }
+        }
+
+        let server = MockServer::start().await;
+        let response = |output| {
+            json!({
+                "status":"completed","id":"resp_1","model":"test-model",
+                "output":output,"usage":{"input_tokens":10,"output_tokens":5}
+            })
+        };
+        Mock::given(path("/v1/responses"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response(json!([{
+                "type":"function_call","call_id":"call_1","name":"test_approval","arguments":"{}"
+            }]))))
+            .up_to_n_times(1)
+            .expect(1)
+            .mount(&server)
+            .await;
+        Mock::given(path("/v1/responses"))
+            .and(body_string_contains("Action denied by user."))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response(json!([{
+                "type":"message","role":"assistant","status":"completed",
+                "content":[{"type":"output_text","text":"Action stopped."}]
+            }]))))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let llm = LlmClient::with_test_auth(AuthMode::OpenAi("test-key".into()), server.uri());
+        let mut orch = test_orchestrator_with_llm(llm);
+        orch.router.register(Box::new(ApprovalTool));
+        let session = orch.create_session();
+        let db = orch.db.clone();
+        let pending = orch.pending_approvals.clone();
+        let app = tauri::test::mock_builder()
+            .build(tauri::test::mock_context(tauri::test::noop_assets()))
+            .unwrap();
+        let deny = async {
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                loop {
+                    {
+                        let mut approvals = pending.lock().await;
+                        if let Some(id) = approvals.keys().next().cloned() {
+                            approvals.remove(&id).unwrap().send(false).unwrap();
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            orch.send_message(&session, "Request an approval", app.handle(), &db),
+            deny,
+        );
+        assert_eq!(result.unwrap(), "Action stopped.");
     }
 
     #[test]

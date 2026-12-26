@@ -26,12 +26,12 @@
   },
   "onboarding": {
     "key": {
+      "providerTitle": "Configura tu proveedor de IA",
       "eyebrow": "Usa tu propia clave",
       "title": "Añade tu clave de API de Anthropic",
       "subtitle": "Noah funciona con tu propia clave de API de Anthropic: se guarda localmente en este dispositivo y solo se usa para comunicarse con Anthropic. Pagas a Anthropic directamente, solo por lo que uses.",
       "where": "¿Aún no tienes una? Crea una clave en la consola de Anthropic, en Ajustes → Claves de API.",
       "getKey": "Obtener una clave de API",
-      "soon": "Pronto habrá compatibilidad con OpenAI y otros proveedores.",
       "save": "Guardar clave y continuar"
     },
     "eyebrow": "Empezar",
@@ -48,6 +48,10 @@
     "settings": "Configuración"
   },
   "settings": {
+    "modelProvider": "Proveedor de IA",
+    "providerLoading": "Cargando proveedor…",
+    "providerLoadError": "No se pudo cargar el proveedor de IA.",
+    "openAiKeyDesc": "Configura OPENAI_API_KEY en el entorno de inicio de Noah y reinicia la aplicación. Noah usa tu clave para enviar a OpenAI los mensajes y resultados de diagnóstico pertinentes.",
     "apiKeyEmpty": "Introduce una clave de API.",
     "apiKeyInvalid": "Eso no parece una clave de API de Anthropic (debe empezar por sk-ant-).",
     "apiKeyPlaceholder": "sk-ant-…",

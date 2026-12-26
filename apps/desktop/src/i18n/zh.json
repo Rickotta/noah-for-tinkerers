@@ -104,6 +104,10 @@
     "帮助就在这里，不需要专业术语。"
   ],
   "settings": {
+    "modelProvider": "AI 服务商",
+    "providerLoading": "正在加载服务商…",
+    "providerLoadError": "无法加载 AI 服务商。",
+    "openAiKeyDesc": "请在 Noah 的启动环境中设置 OPENAI_API_KEY，然后重启应用。Noah 会使用你的密钥将对话消息和相关诊断结果发送给 OpenAI。",
     "apiKeyEmpty": "请输入 API 密钥。",
     "apiKeyInvalid": "这看起来不像 Anthropic API 密钥（应以 sk-ant- 开头）。",
     "apiKeyPlaceholder": "sk-ant-…",
@@ -292,12 +296,12 @@
   },
   "onboarding": {
     "key": {
+      "providerTitle": "设置 AI 服务商",
       "eyebrow": "使用你自己的密钥",
       "title": "添加你的 Anthropic API 密钥",
       "subtitle": "Noah 使用你自己的 Anthropic API 密钥。它仅保存在本设备本地，且只用于与 Anthropic 通信。你直接向 Anthropic 付费，只为实际用量付费。",
       "where": "还没有密钥？在 Anthropic 控制台的“设置 → API 密钥”中创建一个。",
       "getKey": "获取 API 密钥",
-      "soon": "即将支持 OpenAI 及其他服务商。",
       "save": "保存密钥并继续"
     },
     "eyebrow": "开始",

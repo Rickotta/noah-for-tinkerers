@@ -4,11 +4,12 @@ import { check } from "@tauri-apps/plugin-updater";
 import { relaunch } from "@tauri-apps/plugin-process";
 import { useTheme, type ThemePreference } from "../hooks/useTheme";
 import * as commands from "../lib/tauri-commands";
+import { ProviderSelect } from "./ProviderSelect";
 import { useLocale } from "../i18n";
 
 /**
  * BYOK Settings — single stacked column at 760px:
- *   1. API key — the user's own Anthropic API key (BYOK).
+ *   1. AI provider and API key (BYOK).
  *   2. Appearance — segmented control with a sliding aurora thumb.
  *   3. Privacy — anonymous usage statistics opt-out.
  *   4. Help & feedback — quiet action rows.
@@ -109,16 +110,37 @@ export function SettingsPanel() {
 // in-app entry point — paste a key, save, done.
 function ApiKeySection({ t }: { t: Tt }) {
   const [hasKey, setHasKey] = useState<boolean | null>(null);
+  const [provider, setProvider] = useState<commands.LlmProvider | null>(null);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
 
   useEffect(() => {
+    commands.getLlmProvider()
+      .then(setProvider)
+      .catch(() => setError(t("settings.providerLoadError")));
     commands.hasApiKey().then(setHasKey).catch(() => setHasKey(false));
-  }, []);
+  }, [t]);
+
+  async function changeProvider(next: commands.LlmProvider) {
+    setSaving(true);
+    setError(null);
+    setValue("");
+    setSaved(false);
+    try {
+      const configured = await commands.setLlmProvider(next);
+      setProvider(next);
+      setHasKey(configured);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
 
   const handleSave = useCallback(async () => {
+    if (provider !== "anthropic" || saving) return;
     setError(null);
     setSaved(false);
     const trimmed = value.trim();
@@ -141,7 +163,7 @@ function ApiKeySection({ t }: { t: Tt }) {
     } finally {
       setSaving(false);
     }
-  }, [value, t]);
+  }, [provider, saving, value, t]);
 
   return (
     <SettingsCard>
@@ -154,35 +176,43 @@ function ApiKeySection({ t }: { t: Tt }) {
               : t("settings.apiKeyNotSet")}
           </span>
         </div>
-        <p className="text-caption text-text-muted leading-relaxed mb-3">
-          {t("settings.apiKeyDesc")}
-        </p>
-        <input
-          type="password"
-          value={value}
-          onChange={(e) => {
-            setValue(e.target.value);
-            setSaved(false);
-          }}
-          onKeyDown={(e) => {
-            if (e.key === "Enter") handleSave();
-          }}
-          placeholder={t("settings.apiKeyPlaceholder")}
-          className="w-full px-4 py-2.5 rounded-xl bg-bg-input border border-border-primary text-sm text-text-primary placeholder-text-muted outline-none focus:border-border-focus transition-colors"
-        />
-        {error && <p className="text-xs text-accent-red mt-2">{error}</p>}
-        {saved && (
-          <p className="text-xs text-accent-green mt-2">
-            {t("settings.apiKeySaved")}
-          </p>
+        <ProviderSelect provider={provider} disabled={saving} onChange={changeProvider} />
+        {provider === "openai" && (
+          <p className="text-caption text-text-muted leading-relaxed">{t("settings.openAiKeyDesc")}</p>
         )}
-        <button
-          onClick={handleSave}
-          disabled={saving}
-          className="btn-commit mt-3 px-3.5 py-2 rounded-input text-caption font-semibold cursor-pointer disabled:opacity-50"
-        >
-          {saving ? t("settings.apiKeySaving") : t("settings.apiKeySave")}
-        </button>
+        {provider === "anthropic" && (
+          <>
+            <p className="text-caption text-text-muted leading-relaxed mb-3">
+              {t("settings.apiKeyDesc")}
+            </p>
+            <input
+              type="password"
+              value={value}
+              onChange={(e) => {
+                setValue(e.target.value);
+                setSaved(false);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") handleSave();
+              }}
+              placeholder={t("settings.apiKeyPlaceholder")}
+              className="w-full px-4 py-2.5 rounded-xl bg-bg-input border border-border-primary text-sm text-text-primary placeholder-text-muted outline-none focus:border-border-focus transition-colors"
+            />
+            {saved && (
+              <p className="text-xs text-accent-green mt-2">
+                {t("settings.apiKeySaved")}
+              </p>
+            )}
+            <button
+              onClick={handleSave}
+              disabled={saving}
+              className="btn-commit mt-3 px-3.5 py-2 rounded-input text-caption font-semibold cursor-pointer disabled:opacity-50"
+            >
+              {saving ? t("settings.apiKeySaving") : t("settings.apiKeySave")}
+            </button>
+          </>
+        )}
+        {error && <p className="text-xs text-accent-red mt-2">{error}</p>}
       </div>
     </SettingsCard>
   );

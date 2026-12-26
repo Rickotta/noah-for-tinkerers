@@ -21,13 +21,14 @@ use tauri::menu::{MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::Manager;
 use tokio::sync::{oneshot, Mutex};
 
-use agent::llm_client::{AuthMode, LlmClient};
+use agent::llm_client::{AuthMode, LlmClient, Provider};
 use agent::orchestrator::{Orchestrator, PendingApprovals};
 use agent::tool_router::ToolRouter;
 use safety::journal;
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
+    openai_api_key: String,
     pub orchestrator: Mutex<Orchestrator>,
     pub pending_approvals: PendingApprovals,
     pub db: Arc<Mutex<rusqlite::Connection>>,
@@ -52,7 +53,7 @@ pub struct AppState {
 ///   Requests always go directly to Anthropic; there is no proxy/consumer path.
 // TODO(byok-ux): let users set the API key from Settings with good ergonomics,
 // not by hand-editing api_key.txt
-fn load_auth(app_dir: &std::path::Path) -> AuthMode {
+fn load_anthropic_auth(app_dir: &std::path::Path) -> AuthMode {
     // Legacy hosted-auth files are no longer used; clean them up if
     // present so old installs don't carry stale tokens.
     let _ = std::fs::remove_file(app_dir.join("proxy.json"));
@@ -68,6 +69,21 @@ fn load_auth(app_dir: &std::path::Path) -> AuthMode {
     }
 
     AuthMode::ApiKey(std::env::var("ANTHROPIC_API_KEY").unwrap_or_default())
+}
+
+fn provider_from_setting(value: &str) -> Provider {
+    if value == "openai" {
+        Provider::OpenAi
+    } else {
+        Provider::Anthropic
+    }
+}
+
+fn load_provider_auth(provider: Provider, app_dir: &std::path::Path, openai_key: &str) -> AuthMode {
+    match provider {
+        Provider::Anthropic => load_anthropic_auth(app_dir),
+        Provider::OpenAi => AuthMode::OpenAi(openai_key.to_string()),
+    }
 }
 
 /// Save API key to config file.
@@ -158,6 +174,15 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let openai_api_key = std::env::var("OPENAI_API_KEY")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
+    // At desktop startup, before Tauri starts threads or launches child
+    // processes, remove the credential from the environment they inherit.
+    #[cfg(not(mobile))]
+    std::env::remove_var("OPENAI_API_KEY");
+
     // Disable GPU acceleration for WebKit2GTK on Linux to fix GBM/EGL errors
     // This is needed on Fedora 43 and other Linux systems with certain GPU drivers
     #[cfg(target_os = "linux")]
@@ -171,7 +196,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_deep_link::init())
-        .setup(|app| {
+        .setup(move |app| {
             // Cold-start deep link on Windows/Linux: when the OS launches
             // Noah by opening a noah:// URL, the URL arrives as argv[1].
             // The plugin's `onOpenUrl` event isn't emitted until we hand
@@ -261,6 +286,13 @@ pub fn run() {
                 }
             };
 
+            let provider = journal::get_setting(&db, "llm_provider")
+                .ok()
+                .flatten()
+                .as_deref()
+                .map(provider_from_setting)
+                .unwrap_or_default();
+
             // Wrap DB in Arc<Mutex<>> early so tools can share it.
             let db_arc = Arc::new(Mutex::new(db));
 
@@ -302,8 +334,7 @@ pub fn run() {
             let playbook_registry = Arc::new(RwLock::new(playbook_registry));
             router.register(Box::new(playbooks::ActivatePlaybookTool::new(playbook_registry.clone())));
 
-            // Load auth: BYOK API key file or env var.
-            let auth = load_auth(&app_dir);
+            let auth = load_provider_auth(provider, &app_dir, &openai_api_key);
             let llm = LlmClient::with_auth(auth);
 
             let pending_approvals: PendingApprovals =
@@ -348,6 +379,7 @@ pub fn run() {
 
             // Manage shared state.
             app.manage(AppState {
+                openai_api_key: openai_api_key.clone(),
                 orchestrator: Mutex::new(orchestrator),
                 pending_approvals,
                 db: db_arc.clone(),
@@ -399,6 +431,8 @@ pub fn run() {
             commands::agent::cancel_processing,
             commands::safety::get_changes,
             commands::safety::undo_change,
+            commands::settings::get_llm_provider,
+            commands::settings::set_llm_provider,
             commands::settings::has_api_key,
             commands::settings::set_api_key,
             commands::settings::get_auth_mode,
@@ -432,6 +466,37 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn legacy_and_openai_credentials_stay_separate() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db_path = tmp.path().join("journal.db");
+        let db_path = db_path.to_str().unwrap();
+        let db = journal::init_db(db_path).unwrap();
+        fs::write(tmp.path().join("api_key.txt"), " sk-ant-test ").unwrap();
+        let read_provider = |db: &rusqlite::Connection| {
+            journal::get_setting(db, "llm_provider")
+                .unwrap()
+                .as_deref()
+                .map(provider_from_setting)
+                .unwrap_or_default()
+        };
+        assert!(matches!(
+            load_provider_auth(read_provider(&db), tmp.path(), "openai-test"),
+            AuthMode::ApiKey(key) if key == "sk-ant-test"
+        ));
+        journal::set_setting(&db, "llm_provider", "openai").unwrap();
+        drop(db);
+        let reopened = journal::init_db(db_path).unwrap();
+        assert!(matches!(
+            load_provider_auth(read_provider(&reopened), tmp.path(), "openai-test"),
+            AuthMode::OpenAi(key) if key == "openai-test"
+        ));
+        assert!(!LlmClient::with_auth(load_provider_auth(
+            read_provider(&reopened), tmp.path(), ""
+        )).has_auth());
+        assert_eq!(fs::read_to_string(tmp.path().join("api_key.txt")).unwrap(), " sk-ant-test ");
+    }
 
     #[test]
     fn test_migrate_copies_files_and_removes_old_dir() {

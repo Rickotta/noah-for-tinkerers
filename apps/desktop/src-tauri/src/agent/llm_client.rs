@@ -59,13 +59,22 @@ pub struct TriageResult {
 
 // ── Auth mode ─────────────────────────────────────────────────────────
 
-/// Pure BYOK: requests always go directly to Anthropic with the user's
-/// own API key. (A `NOAH_API_URL` env override is still honoured for
-/// pointing at a local Anthropic-compatible server during development.)
-#[derive(Debug, Clone)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    #[default]
+    Anthropic,
+    OpenAi,
+}
+
+#[derive(Clone)]
 pub enum AuthMode {
     ApiKey(String),
+    OpenAi(String),
 }
+
+#[path = "openai.rs"]
+mod openai;
 
 // ── Request types ──────────────────────────────────────────────────────
 
@@ -169,6 +178,7 @@ fn system_text(s: &str) -> Vec<crate::agent::prompts::SystemBlock> {
 pub struct LlmClient {
     auth: AuthMode,
     client: reqwest::Client,
+    openai_client: Option<reqwest::Client>,
     /// Test-only base-URL override (e.g. an unreachable address to force
     /// request failures). Never set in production paths.
     #[cfg(test)]
@@ -255,12 +265,20 @@ impl LlmClient {
             std::env::consts::OS
         );
         let client = reqwest::Client::builder()
-            .user_agent(ua)
+            .user_agent(&ua)
             .timeout(std::time::Duration::from_secs(request_timeout_secs()))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
+        let openai_client = reqwest::Client::builder()
+            .user_agent(&ua)
+            .timeout(std::time::Duration::from_secs(request_timeout_secs()))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy()
+            .build()
+            .ok();
         Self {
             auth,
+            openai_client,
             client,
             #[cfg(test)]
             api_url_override: None,
@@ -271,7 +289,12 @@ impl LlmClient {
     /// of the Anthropic endpoint (used to force fast failures in tests).
     #[cfg(test)]
     pub fn with_test_base_url(api_key: String, base_url: String) -> Self {
-        let mut c = Self::with_auth(AuthMode::ApiKey(api_key));
+        Self::with_test_auth(AuthMode::ApiKey(api_key), base_url)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_test_auth(auth: AuthMode, base_url: String) -> Self {
+        let mut c = Self::with_auth(auth);
         c.api_url_override = Some(base_url);
         c
     }
@@ -289,12 +312,9 @@ impl LlmClient {
     }
 
     pub fn has_auth(&self) -> bool {
-        // Local server override needs no auth.
-        if env_api_url().is_some() {
-            return true;
-        }
         match &self.auth {
-            AuthMode::ApiKey(key) => !key.is_empty(),
+            AuthMode::ApiKey(key) => !key.is_empty() || env_api_url().is_some(),
+            AuthMode::OpenAi(key) => !key.is_empty(),
         }
     }
 
@@ -305,6 +325,21 @@ impl LlmClient {
     pub fn auth_mode_name(&self) -> &str {
         match &self.auth {
             AuthMode::ApiKey(_) => "api_key",
+            AuthMode::OpenAi(_) => "openai_api_key",
+        }
+    }
+
+    pub fn provider(&self) -> Provider {
+        match &self.auth {
+            AuthMode::ApiKey(_) => Provider::Anthropic,
+            AuthMode::OpenAi(_) => Provider::OpenAi,
+        }
+    }
+
+    pub fn provider_name(&self) -> &'static str {
+        match self.provider() {
+            Provider::Anthropic => "Claude",
+            Provider::OpenAi => "OpenAI",
         }
     }
 
@@ -320,11 +355,12 @@ impl LlmClient {
         ANTHROPIC_API_URL.to_string()
     }
 
-    /// Apply auth headers to a request builder.
-    fn apply_auth(&self, builder: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
-        match &self.auth {
-            AuthMode::ApiKey(key) => builder.header("x-api-key", key),
+    fn openai_url(&self) -> String {
+        #[cfg(test)]
+        if let Some(url) = &self.api_url_override {
+            return format!("{}/v1/responses", url.trim_end_matches('/'));
         }
+        "https://api.openai.com/v1/responses".to_string()
     }
 
     /// Generate a short session title from the first user message using a fast, cheap model.
@@ -340,28 +376,7 @@ impl LlmClient {
             tools: vec![],
         };
 
-        let builder = self
-            .client
-            .post(self.api_url())
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .json(&body);
-        let resp = self
-            .apply_auth(builder)
-            .send()
-            .await
-            .context("Title generation request failed")?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let error_body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("{}", friendly_api_error(status, &error_body));
-        }
-
-        let response: Response = resp
-            .json()
-            .await
-            .context("Failed to parse title response")?;
+        let response = self.request(body, false).await?;
 
         let title = response
             .content
@@ -388,28 +403,7 @@ impl LlmClient {
             tools: vec![],
         };
 
-        let builder = self
-            .client
-            .post(self.api_url())
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .json(&body);
-        let resp = self
-            .apply_auth(builder)
-            .send()
-            .await
-            .context("Summary generation request failed")?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let error_body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("{}", friendly_api_error(status, &error_body));
-        }
-
-        let response: Response = resp
-            .json()
-            .await
-            .context("Failed to parse summary response")?;
+        let response = self.request(body, false).await?;
 
         let summary = response
             .content
@@ -462,28 +456,7 @@ impl LlmClient {
             tools: vec![],
         };
 
-        let builder = self
-            .client
-            .post(self.api_url())
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .json(&body);
-        let resp = self
-            .apply_auth(builder)
-            .send()
-            .await
-            .context("Context summary request failed")?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let error_body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("{}", friendly_api_error(status, &error_body));
-        }
-
-        let response: Response = resp
-            .json()
-            .await
-            .context("Failed to parse context summary response")?;
+        let response = self.request(body, false).await?;
 
         let summary = response
             .content
@@ -527,28 +500,7 @@ impl LlmClient {
             tools: vec![],
         };
 
-        let builder = self
-            .client
-            .post(self.api_url())
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .json(&body);
-        let resp = self
-            .apply_auth(builder)
-            .send()
-            .await
-            .context("Diagnostic analysis request failed")?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let error_body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("{}", friendly_api_error(status, &error_body));
-        }
-
-        let response: Response = resp
-            .json()
-            .await
-            .context("Failed to parse diagnostic analysis response")?;
+        let response = self.request(body, false).await?;
 
         let text = response
             .content
@@ -610,28 +562,7 @@ impl LlmClient {
             tools: vec![],
         };
 
-        let builder = self
-            .client
-            .post(self.api_url())
-            .header("anthropic-version", API_VERSION)
-            .header("content-type", "application/json")
-            .json(&body);
-        let resp = self
-            .apply_auth(builder)
-            .send()
-            .await
-            .context("Triage request failed")?;
-
-        let status = resp.status();
-        if !status.is_success() {
-            let error_body = resp.text().await.unwrap_or_default();
-            anyhow::bail!("{}", friendly_api_error(status, &error_body));
-        }
-
-        let response: Response = resp
-            .json()
-            .await
-            .context("Failed to parse triage response")?;
+        let response = self.request(body, false).await?;
 
         let text = response
             .content
@@ -669,7 +600,18 @@ impl LlmClient {
             tools,
         };
 
-        let max_retries = 3u32;
+        self.request(body, true).await
+    }
+
+    async fn request(&self, body: ApiRequest, main: bool) -> Result<Response> {
+        let openai_body = match &self.auth {
+            AuthMode::OpenAi(key) => {
+                anyhow::ensure!(!key.is_empty(), "Set OPENAI_API_KEY and restart Noah.");
+                Some(openai::request_body(&body, main, key)?)
+            }
+            AuthMode::ApiKey(_) => None,
+        };
+        let max_retries = if main { 3u32 } else { 0 };
         let mut last_error: Option<anyhow::Error> = None;
 
         for attempt in 0..=max_retries {
@@ -679,28 +621,42 @@ impl LlmClient {
                 tokio::time::sleep(delay).await;
             }
 
-            let builder = self
-                .client
-                .post(self.api_url())
-                .header("anthropic-version", API_VERSION)
-                .header("content-type", "application/json");
-            let builder = builder.json(&body);
-            let resp = match self.apply_auth(builder).send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    let err = if e.is_timeout() {
-                        anyhow::anyhow!("Claude is taking too long to respond. Please try again.")
+            let builder = match (&self.auth, &openai_body) {
+                (AuthMode::OpenAi(key), Some(payload)) => self
+                    .openai_client
+                    .as_ref()
+                    .context("Could not initialize the OpenAI HTTP client")?
+                    .post(self.openai_url())
+                    .bearer_auth(key)
+                    .json(payload),
+                (AuthMode::ApiKey(key), _) => self
+                    .client
+                    .post(self.api_url())
+                    .header("anthropic-version", API_VERSION)
+                    .header("x-api-key", key)
+                    .json(&body),
+                _ => anyhow::bail!("OpenAI request body is missing"),
+            };
+            let resp = match builder.send().await {
+                Ok(response) => response,
+                Err(error) => {
+                    let provider = self.provider_name();
+                    let message = if error.is_timeout() {
+                        format!("{provider} is taking too long to respond. Please try again.")
                     } else {
-                        anyhow::anyhow!("Can't reach Claude — check your internet connection.")
+                        format!("Can't reach {provider} — check your internet connection.")
                     };
-                    // Network errors are retryable
-                    last_error = Some(err);
+                    last_error = Some(anyhow::anyhow!(message));
                     continue;
                 }
             };
 
             let status = resp.status();
             if status.is_success() {
+                if let AuthMode::OpenAi(key) = &self.auth {
+                    let payload = resp.json().await.context("Invalid OpenAI response JSON")?;
+                    return openai::parse_response(payload, &body, key);
+                }
                 let response: Response = resp
                     .json()
                     .await
@@ -713,13 +669,25 @@ impl LlmClient {
                 .await
                 .unwrap_or_else(|_| "unknown error".to_string());
 
-            if is_context_limit_error(status, &error_body) {
+            let is_openai = openai_body.is_some();
+            if (main || is_openai) && is_context_limit_error(status, &error_body) {
+                if is_openai {
+                    anyhow::bail!("Context limit exceeded: OpenAI rejected the input length");
+                }
                 anyhow::bail!("Context limit exceeded: {}", error_body);
             }
 
-            // Only retry on retryable status codes
-            let retryable = matches!(status.as_u16(), 429 | 500 | 502 | 503 | 529);
-            let friendly = friendly_api_error(status, &error_body);
+            let (retryable, friendly) = if is_openai {
+                (
+                    status.as_u16() == 429 || status.is_server_error(),
+                    openai::api_error(status),
+                )
+            } else {
+                (
+                    matches!(status.as_u16(), 429 | 500 | 502 | 503 | 529),
+                    friendly_api_error(status, &error_body),
+                )
+            };
 
             if !retryable || attempt == max_retries {
                 anyhow::bail!("{}", friendly);
