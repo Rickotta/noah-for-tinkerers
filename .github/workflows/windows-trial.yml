@@ -1,0 +1,49 @@
+name: Windows OpenAI trial
+
+on:
+  push:
+    branches: [openai-integration]
+    paths: [.github/workflows/windows-trial.yml]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  installer:
+    if: github.repository == 'Rickotta/noah-for-tinkerers' && github.ref_name == 'openai-integration'
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.94.0
+          targets: x86_64-pc-windows-msvc
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @noah/desktop exec tsc --noEmit
+      - run: pnpm --filter @noah/desktop test
+      - name: Build unsigned installer
+        run: pnpm --filter @noah/desktop tauri build --target x86_64-pc-windows-msvc --bundles nsis --no-sign --ci
+      - name: Publish fork-only prerelease
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $bundle = Get-ChildItem target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter '*-setup.exe'
+          if (@($bundle).Count -ne 1) { throw 'Expected exactly one NSIS setup executable.' }
+          $installer = 'Noah-OpenAI-Trial-Windows-x64-setup.exe'
+          Copy-Item $bundle.FullName $installer
+          $checksum = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
+          "$checksum  $installer" | Set-Content -Encoding ascii SHA256SUMS.txt
+          $tag = "windows-trial-$($env:GITHUB_SHA.Substring(0, 12))"
+          gh release create $tag $installer SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'Noah OpenAI Trial for Windows x64' --notes-file docs/WINDOWS-TRIAL.md

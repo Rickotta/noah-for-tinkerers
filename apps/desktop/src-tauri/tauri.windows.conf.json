@@ -1,0 +1,33 @@
+{
+  "productName": "Noah OpenAI Trial",
+  "identifier": "app.onnoah.openai-trial",
+  "app": {
+    "windows": [
+      {
+        "title": "Noah OpenAI Trial",
+        "width": 960,
+        "height": 780,
+        "minWidth": 600,
+        "minHeight": 560,
+        "titleBarStyle": "Overlay",
+        "hiddenTitle": true,
+        "backgroundColor": "#0f172a"
+      }
+    ]
+  },
+  "bundle": {
+    "targets": ["nsis"],
+    "windows": {
+      "nsis": {
+        "installMode": "currentUser"
+      }
+    }
+  },
+  "plugins": {
+    "deep-link": {
+      "desktop": {
+        "schemes": ["noah-openai-trial"]
+      }
+    }
+  }
+}

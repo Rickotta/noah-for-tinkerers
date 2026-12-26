@@ -202,7 +202,6 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_deep_link::init())
         .setup(move |app| {
@@ -274,8 +273,11 @@ pub fn run() {
                 .expect("Failed to resolve app data directory");
             std::fs::create_dir_all(&app_dir).expect("Failed to create app data directory");
 
-            // Migrate data from old app identifiers (com.itman.app) if present.
-            migrate_old_data_dir(&app_dir);
+            // Migrate old data only for the original app identifier. The
+            // Windows trial keeps its own data alongside any existing install.
+            if app.config().identifier == "app.onnoah.tinkerers" {
+                migrate_old_data_dir(&app_dir);
+            }
 
             let db_path = app_dir.join("journal.db");
             let legacy_install = db_path.exists() || app_dir.join("api_key.txt").exists();

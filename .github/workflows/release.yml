@@ -17,6 +17,7 @@ permissions:
 
 jobs:
   build:
+    if: github.repository == 'noahapp/noah-for-tinkerers' && github.ref_name != 'openai-integration'
     strategy:
       max-parallel: 1
       fail-fast: false

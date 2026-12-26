@@ -8,7 +8,6 @@ import * as commands from "../lib/tauri-commands";
 import type { SessionRecord } from "../lib/tauri-commands";
 import { isMac } from "../lib/platform";
 import { SidebarToggleIcon, SettingsGearIcon } from "./MainTitleBar";
-import { useUpdateAvailable } from "../hooks/useUpdateAvailable";
 
 // Map app locale to BCP 47 tag for Intl date/time formatting.
 const localeBcp47: Record<string, string> = { zh: "zh-CN", en: "en-US" };
@@ -385,7 +384,6 @@ export function Sidebar({ session }: SidebarProps) {
   // Dot on the settings cog when a newer build is available. The actual
   // install lives in SettingsPanel.AboutCard — this is just the
   // discoverability cue.
-  const updateAvailable = useUpdateAvailable();
 
   if (!sidebarOpen) {
     return (
@@ -406,8 +404,8 @@ export function Sidebar({ session }: SidebarProps) {
         <div className="mt-auto px-2 pb-2 pt-1 border-t border-border-primary">
           <button
             onClick={() => setActiveView(settingsActive ? "chat" : "settings")}
-            title={updateAvailable ? t("sidebar.settingsUpdateAvailable") : t("sidebar.settings")}
-            aria-label={updateAvailable ? t("sidebar.settingsUpdateAvailable") : t("sidebar.settings")}
+            title={t("sidebar.settings")}
+            aria-label={t("sidebar.settings")}
             className={`relative flex items-center justify-center w-full h-9 rounded-lg transition-colors cursor-pointer ${
               settingsActive
                 ? "bg-accent-blue/15 text-accent-blue"
@@ -415,13 +413,6 @@ export function Sidebar({ session }: SidebarProps) {
             }`}
           >
             <SettingsGearIcon />
-            {updateAvailable && (
-              <span
-                aria-hidden
-                className="absolute top-1 right-1 w-2 h-2 rounded-full"
-                style={{ backgroundColor: "var(--color-accent-indigo)" }}
-              />
-            )}
           </button>
         </div>
       </div>
@@ -514,8 +505,8 @@ export function Sidebar({ session }: SidebarProps) {
         <div className="px-2 pb-2 pt-1 border-t border-border-primary">
           <button
             onClick={() => setActiveView(settingsActive ? "chat" : "settings")}
-            title={updateAvailable ? t("sidebar.settingsUpdateAvailable") : t("sidebar.settings")}
-            aria-label={updateAvailable ? t("sidebar.settingsUpdateAvailable") : t("sidebar.settings")}
+            title={t("sidebar.settings")}
+            aria-label={t("sidebar.settings")}
             className={`flex items-center gap-2.5 w-full px-3 py-2 rounded-lg text-sm transition-colors cursor-pointer ${
               settingsActive
                 ? "bg-accent-blue/15 text-accent-blue"
@@ -524,13 +515,6 @@ export function Sidebar({ session }: SidebarProps) {
           >
             <SettingsGearIcon />
             <span className="flex-1 text-left">{t("sidebar.settings")}</span>
-            {updateAvailable && (
-              <span
-                aria-hidden
-                className="w-2 h-2 rounded-full"
-                style={{ backgroundColor: "var(--color-accent-indigo)" }}
-              />
-            )}
           </button>
         </div>
       </div>
