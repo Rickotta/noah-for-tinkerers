@@ -1,6 +1,6 @@
 # Noah OpenAI Trial for Windows x64
 
-Download the installer and `SHA256SUMS.txt` from the [fork's GitHub releases](https://github.com/Rickotta/noah-for-tinkerers/releases).
+Download the installer and `SHA256SUMS.txt` from the [Windows trial prerelease](https://github.com/Rickotta/noah-for-tinkerers/releases/tag/windows-trial-e035a912ee66).
 Run this command in the download directory and compare the hash with the entry for the installer:
 
 ```powershell
@@ -8,16 +8,17 @@ Get-FileHash -Algorithm SHA256 .\Noah-OpenAI-Trial-Windows-x64-setup.exe
 ```
 
 Install on a disposable Windows x64 VM. The installer is unsigned and Windows
-may show a publisher warning. Verify the download and publisher before
-proceeding. The trial uses its own app identifier, install name and local
+may show a publisher warning. Confirm the installer came from the fork and
+that its SHA-256 hash matches before proceeding. The trial uses its own app identifier, install name and local
 data directory. It has no built-in updater and uses manual downloads from
 the fork for replacement builds.
 
 ## Supply the OpenAI key for one launch
 
 Use a key scoped to a dedicated OpenAI project. Open PowerShell in a trusted
-session and run the following. Enter the key at the masked prompt. If you
-chose a different install location, set `$noahPath` to that executable.
+session and run the following after closing any running trial instance.
+Enter the key at the masked prompt. If you chose a different install
+location, set `$noahPath` to that executable.
 
 ```powershell
 $noahPath = Join-Path $env:LOCALAPPDATA 'Noah OpenAI Trial\noah-desktop.exe'
@@ -52,6 +53,14 @@ did not run. Live calls may incur charges.
 ## Verification for this build
 
 - Frontend on Linux: TypeScript check, production Vite build and all 75 tests passed.
+- [GitHub Windows runner](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52016513302):
+  TypeScript check, frontend tests, the native Windows x64 MSVC release build
+  and unsigned NSIS packaging passed. The installer was published from
+  commit `e035a91`.
+- After downloading the published installer, we matched its SHA-256 checksum
+  to `SHA256SUMS.txt`, inspected the NSIS payload to confirm the x64
+  executable and playbooks, and confirmed the installer has no
+  Authenticode signature.
 - Rust workspace on Linux: the complete run hit two pre-existing playbook failures,
   `test_builtin_playbooks_not_stale` and `test_reload_picks_up_new_playbooks`.
   Both reproduced on the branch's original revision. The remaining 313 tests
