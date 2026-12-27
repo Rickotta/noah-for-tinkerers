@@ -3,7 +3,10 @@
 Choose the provider and model in **Settings**. Start with **Mistral 5 Nano**
 for routine diagnostics, log analysis and maintenance. Select **Mistral 5
 Flash** or **DeepSeek V4.1 Flash** for more involved work. OpenAI and Claude
-remain available. Noah uses the selection until you change it.
+remain available. Noah uses the selection until you change it. The Anthropic
+default is now Claude Sonnet 4.6 because [Sonnet 4 was retired](https://platform.claude.com/docs/en/about-claude/model-deprecations).
+A saved choice of the retired bundled model falls back to this Anthropic
+default. Explicit development model overrides are still honored.
 
 Set `MISTRAL_API_KEY` in the launch environment when using Mistral. Use the
 [Windows trial launcher](WINDOWS-TRIAL.md) with the Mistral variable in both

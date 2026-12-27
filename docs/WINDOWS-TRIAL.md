@@ -83,7 +83,7 @@ did not run. Live calls may incur charges.
 
 ## Verification
 
-- On Linux, 61 focused Rust tests and 12 focused frontend tests passed.
+- On Linux, 62 focused Rust tests and 12 focused frontend tests passed.
   TypeScript checking and the production frontend build also succeeded.
 - Local HTTP mocks covered Mistral Nano and Flash, tool calling with reasoning,
   context-limit errors, token accounting and the existing approval gate.

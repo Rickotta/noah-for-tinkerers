@@ -3,7 +3,9 @@ name: Windows Mistral trial
 on:
   push:
     branches: [openai-integration]
-    paths: [.github/workflows/windows-trial.yml]
+    paths:
+      - .github/workflows/windows-trial.yml
+      - apps/desktop/src-tauri/src/agent/model-catalog.json
   workflow_dispatch:
 
 permissions:

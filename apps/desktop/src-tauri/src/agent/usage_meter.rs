@@ -193,7 +193,7 @@ mod tests {
                 "model":"mistral-5-0-nano","usage":{"prompt_tokens":1000,"prompt_tokens_details":{"cached_tokens":600},
                     "completion_tokens":120,"completion_tokens_details":{"reasoning_tokens":20}}
             }));
-            record(Provider::Anthropic, "claude-sonnet-4-20250514", &json!({
+            record(Provider::Anthropic, "claude-sonnet-4-6", &json!({
                 "usage":{"input_tokens":100,"cache_read_input_tokens":50,"cache_creation_input_tokens":20,"output_tokens":10}
             }));
         }).await;

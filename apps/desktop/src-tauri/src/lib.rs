@@ -570,6 +570,23 @@ mod tests {
     }
 
     #[test]
+    fn retired_claude_selection_uses_the_current_anthropic_default() {
+        let db = journal::init_db(":memory:").unwrap();
+        let catalog = ModelCatalog::default();
+        journal::set_setting(&db, "llm_provider", "anthropic").unwrap();
+        journal::set_setting(
+            &db, &model_setting(Provider::Anthropic),
+            r#"{"model":"claude-sonnet-4-20250514","reasoning":false}"#,
+        ).unwrap();
+        let provider = initialize_provider(&db, true).unwrap();
+        let preferences = load_model_preferences(&db, provider, &catalog).unwrap();
+        assert!(matches!(provider, Provider::Anthropic));
+        assert!(preferences.model.is_none());
+        assert_eq!(provider.default_model(), "claude-sonnet-4-6");
+        assert!(catalog.selectable(provider, provider.default_model()).is_some());
+    }
+
+    #[test]
     fn deepseek_selection_and_model_preferences_are_provider_specific() {
         let tmp = tempfile::tempdir().unwrap();
         let db = journal::init_db(":memory:").unwrap();
