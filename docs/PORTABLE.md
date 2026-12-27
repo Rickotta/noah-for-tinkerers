@@ -25,6 +25,12 @@ Il pacchetto ufficiale contiene il runtime Microsoft WebView2 Fixed Version x64.
 
 Copia EXE, cartelle, ZIP e documentazione in `Tools`, quindi seleziona **Aggiorna catalogo**. Il riconoscimento del nome di un EXE non attesta la sua provenienza. Confronta SHA-256 con una fonte attendibile prima di registrare l'identità. Noah memorizza l'impronta in `Config/*.tool.json` e ricalcola l'hash delle identità dichiarate. Cambiare l'EXE richiede una nuova verifica. Il campo versione, se inserito, è una dichiarazione dell'operatore. Gli ZIP vengono inventariati con limiti sulle voci, sui percorsi e sulla dimensione dichiarata. Noah non li estrae. Il catalogo non scarica o ridistribuisce programmi di terzi.
 
+Per importare una dichiarazione già verificata, copia un file `*.tool.json` in
+`Config`. Lo schema 1 richiede `id`, `name`, `version`, `sha256` ed
+`executable`. Il percorso dell'eseguibile è relativo a `Tools`, usa `/`
+come separatore e deve finire in `.exe`. La dichiarazione attesta
+l'impronta confrontata dall'operatore e non abilita operazioni arbitrarie.
+
 Noah usa funzioni native Windows per CPU, memoria e spazio sul volume di sistema. I programmi di terzi si avviano separatamente, sotto il controllo del tecnico. Un hash e un pulsante di approvazione non confinano un EXE. Questa versione non offre un runner automatico per EXE, shell, driver, modifiche del sistema, stress test o benchmark. Per un eventuale runner futuro servono isolamento di file e rete, identità verificata del pacchetto e prove sul sistema di destinazione.
 
 Per importare un risultato, copia **solo il report diagnostico** nella cartella `Reports` indicata nella schermata, poi chiedi il programma per nome. Noah invia al provider pochi valori tipizzati. Non invia il contenuto originale, percorsi, numeri di serie, archivi o eseguibili.
@@ -38,6 +44,10 @@ Per importare un risultato, copia **solo il report diagnostico** nella cartella 
 | CPU-Z | `cpu-z.txt`, esportazione TXT UTF-8 | `Number of cores`, `Number of threads` |
 | DiskSpd | `diskspd.csv`, normalizzato come `metrica,valore` | `read_mib_per_second`, `write_mib_per_second`, `mean_latency_ms` |
 
+CrystalDiskInfo riconosce `/CopyExit` e imposta come destinazione
+`DiskInfo.txt`. Il tecnico può usare l'esportazione del programma e salvare
+una copia in UTF-8 nell'intervento. [Sorgente CrystalDiskInfo](https://github.com/hiyohiyo/CrystalDiskInfo/blob/master/DiskInfo.cpp)
+
 I report restano locali e vanno rimossi quando non servono più. Noah non normalizza ancora automaticamente i report nativi che richiedono la preparazione manuale sopra indicata. Non importa HTML arbitrario. La cancellazione di un intervento non garantisce la cancellazione fisica su memorie flash. Un percorso utente o il testo inserito direttamente in chat non sono filtri di riservatezza. Non inserire dati personali nella chat.
 
 ## Riferimenti dei fornitori
@@ -47,3 +57,44 @@ I report restano locali e vanno rimossi quando non servono più. Noah non normal
 - [Sysinternals PsInfo](https://learn.microsoft.com/sysinternals/downloads/psinfo), [CrystalDiskInfo](https://crystalmark.info/en/software/crystaldiskinfo/), [CPU-Z](https://www.cpuid.com/softwares/cpu-z.html), [DiskSpd](https://github.com/microsoft/diskspd)
 
 L'edizione installabile conserva il flusso di installazione con WebView2 offline. Questa prerelease non sostituisce le verifiche di accettazione su Windows 10 e 11 x64 fisici, su NTFS ed exFAT, né il test dei provider con chiavi reali.
+
+
+## Collaudo ancora necessario
+
+- Windows 10 x64 su USB NTFS, con e senza WebView2 Evergreen già presente.
+  Controllare l'ACL della copia Fixed Version e l'assenza di installazioni
+  permanenti del runtime.
+- Windows 11 x64 su USB NTFS ed exFAT, con cambio di lettera dell'unità,
+  nome della cartella Unicode e avvio da Esplora file.
+- Con una copia sacrificabile, provare spazio esaurito, rimozione durante
+  una scrittura e riapertura di interventi separati. Verificare che un
+  errore non sostituisca il journal.
+- Su una macchina di collaudo, importare report autentici dei programmi
+  necessari, ripetere una diagnosi con Nano e Flash e provare anche
+  installazione, avvio e disinstallazione del pacchetto NSIS.
+
+## Verifiche della build `11215d8ae42f`
+
+- Compilazione MSVC Windows x64, packaging NSIS e pubblicazione dei due file
+  completati. Il runner GitHub con Windows Server 2025 ha estratto lo ZIP
+  in un percorso con spazi e Unicode, avviato la finestra, creato il journal
+  accanto all'app e caricato il processo WebView2 dalla cartella Fixed Version.
+  [Log Windows](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52148280109)
+- Il download dei due file ha superato la verifica SHA-256. Lo ZIP contiene
+  WebView2 Fixed Version x64 `159.0.4402.72`, occupa circa 1 GB dopo
+  l'estrazione e non contiene dati di collaudo. Il pacchetto NSIS contiene
+  il runtime WebView2 offline. Gli eseguibili sono x64 e condividono il
+  commit completo. I tre byte diversi tra i binari sono il marcatore Tauri
+  del tipo di pacchetto.
+- I quattro test Rust del modulo portatile sono passati. La suite Rust
+  completa ha riportato 271 test superati e due fallimenti preesistenti
+  nei playbook (`test_builtin_playbooks_not_stale` e
+  `test_reload_picks_up_new_playbooks`). Sono passati 50 test frontend,
+  il controllo TypeScript e la build frontend.
+- I provider sono stati verificati con mock. Le prove su un supporto
+  fisico e sui sistemi client Windows 10 e 11 restano quelle indicate
+  nella lista di collaudo.
+
+[ZIP portatile](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-11215d8ae42f/Noah-Portable-Windows-x64.zip) ·
+[Installer](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-11215d8ae42f/Noah-Trial-Windows-x64-setup.exe) ·
+[Checksum SHA-256](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-11215d8ae42f/SHA256SUMS.txt)
