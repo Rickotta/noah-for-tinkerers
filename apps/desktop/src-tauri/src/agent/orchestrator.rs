@@ -1215,7 +1215,7 @@ fn estimate_tokens(text: &str) -> usize {
 fn estimate_message_tokens(message: &Message) -> usize {
     let role_overhead = 8;
     role_overhead + estimate_tokens(&render_message_for_summary(message))
-        + message.reasoning.as_ref().map_or(0, |reasoning| estimate_tokens(&reasoning.0))
+        + message.reasoning.as_ref().map_or(0, super::llm_client::ReasoningReplay::estimated_tokens)
 }
 
 fn estimate_messages_tokens(messages: &[Message]) -> usize {
@@ -1411,6 +1411,34 @@ mod tests {
             }))))
             .expect(1).mount(&server).await;
         let mut llm = LlmClient::with_test_auth(AuthMode::DeepSeek("mock-deepseek-key".into()), server.uri());
+        llm.set_model_preferences(crate::agent::llm_client::ModelPreferences { model: None, reasoning: true });
+        assert_tool_is_denied(llm).await;
+    }
+
+    #[tokio::test]
+    async fn mistral_reasoning_still_uses_the_approval_gate() {
+        use wiremock::{matchers::{body_string_contains, path}, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let response = |reason, message| json!({
+            "id":"completion","model":"mistral-5-nano",
+            "choices":[{"finish_reason":reason,"message":message}],
+            "usage":{"prompt_tokens":10,"completion_tokens":5}
+        });
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response("tool_calls", json!({
+                "role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"opaque continuation"}]}],
+                "tool_calls":[{"id":"Abc123xYZ","type":"function","function":{"name":"test_approval","arguments":"{}"}}]
+            }))))
+            .up_to_n_times(1).expect(1).mount(&server).await;
+        Mock::given(path("/v1/chat/completions"))
+            .and(body_string_contains("Action denied by user."))
+            .and(body_string_contains("opaque continuation"))
+            .and(body_string_contains(r#""tool_call_id":"Abc123xYZ""#))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response("stop", json!({
+                "role":"assistant","content":"Action stopped."
+            }))))
+            .expect(1).mount(&server).await;
+        let mut llm = LlmClient::with_test_auth(AuthMode::Mistral("mock-mistral-key".into()), server.uri());
         llm.set_model_preferences(crate::agent::llm_client::ModelPreferences { model: None, reasoning: true });
         assert_tool_is_denied(llm).await;
     }

@@ -9,7 +9,7 @@
 open-source, bring-your-own-key build of Noah: a desktop app that diagnoses and resolves
 computer problems in plain English, with a safety harness around every action.
 
-You bring an API key; Noah talks directly to OpenAI, Anthropic, or DeepSeek from your machine. No
+You bring an API key; Noah talks directly to OpenAI, Anthropic, DeepSeek or Mistral from your machine. No
 subscription and no account — just the app, your key, and your computer.
 
 > **Why not just point Claude or Codex at your machine?** Raw models have no guardrails —
@@ -106,9 +106,10 @@ summaries and diagnostics. Override them with `NOAH_OPENAI_MODEL` and
 `NOAH_OPENAI_AUX_MODEL` before launch. Use Responses API models that default to no reasoning and support the required
 output budget and, for conversation, function calling.
 
-For routine diagnostics, select **DeepSeek** and use `deepseek-flash` with
-`DEEPSEEK_API_KEY`. Optional reasoning applies to conversations. See the
-[Windows trial guide](docs/WINDOWS-TRIAL.md) for the single-launch key setup.
+For routine diagnostics, select **Mistral 5 Nano** and launch Noah with
+`MISTRAL_API_KEY`. **Mistral 5 Flash** and **DeepSeek V4.1 Flash** are
+selectable alternatives. See the [provider and usage guide](docs/LLM-PROVIDERS.md)
+and the [Windows trial guide](docs/WINDOWS-TRIAL.md).
 
 ## Safety
 

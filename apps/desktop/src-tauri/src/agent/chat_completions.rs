@@ -1,17 +1,18 @@
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use anyhow::{bail, ensure, Context, Result};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    contains_key, schema_matches, ApiRequest, ContentBlock, DeepSeekReasoning, MessageContent,
-    Response, ResponseBlock, Usage,
+    contains_key, schema_matches, ApiRequest, ContentBlock, MessageContent, Provider,
+    ReasoningReplay, Response, ResponseBlock, Usage,
 };
 
 pub(super) const FLASH_MODEL: &str = "deepseek-flash";
 
 pub(super) fn request_body(
+    provider: Provider,
     body: &ApiRequest,
     model: Option<&str>,
     thinking: bool,
@@ -28,11 +29,14 @@ pub(super) fn request_body(
     // A resumed session or a manual provider/mode switch may have no DeepSeek
     // reasoning for older assistant messages. Keep that prefix as conversation
     // context, without inventing reasoning or treating it as system instructions.
-    let replay_reasoning = thinking && !body.tools.is_empty();
-    let first = if replay_reasoning {
+    let replay_deepseek = provider == Provider::DeepSeek && thinking && !body.tools.is_empty();
+    let first = if replay_deepseek {
         body.messages
             .iter()
-            .rposition(|message| message.role == "assistant" && message.reasoning.is_none())
+            .rposition(|message| {
+                message.role == "assistant"
+                    && !matches!(message.reasoning, Some(ReasoningReplay::DeepSeek(_)))
+            })
             .map_or(0, |index| index + 1)
     } else {
         0
@@ -51,11 +55,11 @@ pub(super) fn request_body(
         })
         .flatten()
         .fold(
-            (HashSet::new(), HashSet::new()),
+            (BTreeMap::new(), HashSet::new()),
             |(mut calls, mut results), block| {
                 match block {
-                    ContentBlock::ToolUse { id, .. } => {
-                        calls.insert(id.as_str());
+                    ContentBlock::ToolUse { id, name, .. } => {
+                        calls.insert(id.as_str(), name.as_str());
                     }
                     ContentBlock::ToolResult { tool_use_id, .. } => {
                         results.insert(tool_use_id.as_str());
@@ -65,6 +69,38 @@ pub(super) fn request_body(
                 (calls, results)
             },
         );
+    let mut valid_ids: HashSet<_> = call_ids
+        .keys()
+        .filter(|id| valid_mistral_call_id(id))
+        .map(|id| id.to_string())
+        .collect();
+    let mut next_id = 0;
+    let mut mistral_ids = BTreeMap::new();
+    if provider == Provider::Mistral {
+        for &id in call_ids.keys().filter(|id| !valid_mistral_call_id(id)) {
+            loop {
+                next_id += 1;
+                let candidate = format!("{next_id:09}");
+                if valid_ids.insert(candidate.clone()) {
+                    mistral_ids.insert(id, candidate);
+                    break;
+                }
+            }
+        }
+    }
+    let wire_id = |id: &str| {
+        mistral_ids
+            .get(id)
+            .cloned()
+            .unwrap_or_else(|| id.to_string())
+    };
+    let tool_message = |id: &str, name: &str, content: &str, error: bool| {
+        let mut output = tool_output(&wire_id(id), content, error);
+        if provider == Provider::Mistral {
+            output["name"] = json!(name);
+        }
+        output
+    };
     let mut recorded = HashSet::new();
     for message in history {
         let mut text = Vec::new();
@@ -77,12 +113,13 @@ pub(super) fn request_body(
                     match block {
                         ContentBlock::Text { text: value } => text.push(redact(value, key)),
                         ContentBlock::ToolUse { id, name, input } => {
-                            calls.push(json!({"id": id, "type":"function", "function":{
+                            calls.push(json!({"id": wire_id(id), "type":"function", "function":{
                                 "name": name, "arguments": serde_json::to_string(input)?
                             }}));
                             if !result_ids.contains(id.as_str()) {
-                                outputs.push(tool_output(
+                                outputs.push(tool_message(
                                     id,
+                                    name,
                                     "Execution stopped before a result was recorded.",
                                     true,
                                 ));
@@ -93,13 +130,14 @@ pub(super) fn request_body(
                             content,
                             is_error,
                         } => {
-                            if call_ids.contains(tool_use_id.as_str()) {
+                            if let Some(name) = call_ids.get(tool_use_id.as_str()) {
                                 ensure!(
                                     recorded.insert(tool_use_id.as_str()),
-                                    "Repeated DeepSeek tool result in history"
+                                    "Repeated tool result in chat history"
                                 );
-                                outputs.push(tool_output(
+                                outputs.push(tool_message(
                                     tool_use_id,
+                                    name,
                                     &redact(content, key),
                                     is_error.unwrap_or(false),
                                 ));
@@ -117,14 +155,16 @@ pub(super) fn request_body(
             if !calls.is_empty() {
                 item["tool_calls"] = json!(calls);
             }
-            if replay_reasoning {
-                item["reasoning_content"] = json!(
-                    message
-                        .reasoning
-                        .as_ref()
-                        .context("Missing DeepSeek reasoning in session history")?
-                        .0
-                );
+            match &message.reasoning {
+                Some(ReasoningReplay::DeepSeek(reasoning)) if replay_deepseek => {
+                    item["reasoning_content"] = json!(reasoning);
+                }
+                Some(ReasoningReplay::Mistral(chunks))
+                    if provider == Provider::Mistral && thinking =>
+                {
+                    item["content"] = json!(chunks);
+                }
+                _ => {}
             }
             messages.push(item);
         } else if !text.is_empty() {
@@ -136,10 +176,9 @@ pub(super) fn request_body(
     }
 
     let mut payload = json!({
-        "model": model.unwrap_or(FLASH_MODEL),
+        "model": model.unwrap_or(if provider == Provider::Mistral { super::super::model_catalog::MISTRAL_DEFAULT } else { FLASH_MODEL }),
         "messages": messages,
         "max_tokens": body.max_tokens,
-        "thinking": {"type": if thinking { "enabled" } else { "disabled" }},
         "stream": false,
     });
     if !body.tools.is_empty() {
@@ -150,18 +189,27 @@ pub(super) fn request_body(
             }
         })).collect::<Vec<_>>());
     }
-    if thinking {
-        payload["reasoning_effort"] = json!("low");
+    if provider == Provider::Mistral {
+        payload["reasoning_effort"] = json!(if thinking { "high" } else { "none" });
+    } else {
+        payload["thinking"] = json!({"type": if thinking { "enabled" } else { "disabled" }});
+        if thinking {
+            payload["reasoning_effort"] = json!("low");
+        }
     }
     ensure!(
         !contains_key(&payload, key),
-        "A DeepSeek request field contains the API key"
+        "A chat request field contains the API key"
     );
     Ok(payload)
 }
 
 fn redact(text: &str, key: &str) -> String {
     text.replace(key, "[REDACTED]")
+}
+
+fn valid_mistral_call_id(id: &str) -> bool {
+    id.len() == 9 && id.bytes().all(|byte| byte.is_ascii_alphanumeric())
 }
 
 fn tool_output(id: &str, content: &str, is_error: bool) -> Value {
@@ -190,7 +238,7 @@ struct Choice {
 #[derive(Deserialize)]
 struct AssistantMessage {
     role: String,
-    content: Option<String>,
+    content: Value,
     reasoning_content: Option<String>,
     tool_calls: Option<Vec<Call>>,
 }
@@ -199,7 +247,7 @@ struct AssistantMessage {
 struct Call {
     id: String,
     #[serde(rename = "type")]
-    kind: String,
+    kind: Option<String>,
     function: Function,
 }
 
@@ -214,7 +262,13 @@ struct TokenUsage {
     prompt_tokens: u32,
     completion_tokens: u32,
     prompt_cache_hit_tokens: Option<u32>,
+    prompt_tokens_details: Option<InputTokens>,
     completion_tokens_details: Option<OutputTokens>,
+}
+
+#[derive(Deserialize)]
+struct InputTokens {
+    cached_tokens: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -223,6 +277,7 @@ struct OutputTokens {
 }
 
 pub(super) fn parse_response(
+    provider: Provider,
     payload: Value,
     body: &ApiRequest,
     thinking: bool,
@@ -230,11 +285,11 @@ pub(super) fn parse_response(
 ) -> Result<Response> {
     ensure!(
         payload["error"].is_null(),
-        "DeepSeek could not complete the request"
+        "The model could not complete the chat request"
     );
     ensure!(
         !contains_key(&payload, key),
-        "DeepSeek returned sensitive credential data"
+        "The chat provider returned sensitive credential data"
     );
     let Completion {
         id,
@@ -242,34 +297,57 @@ pub(super) fn parse_response(
         mut choices,
         usage,
     } = serde_json::from_value(payload)
-        .map_err(|_| anyhow::anyhow!("Malformed DeepSeek response"))?;
-    ensure!(choices.len() == 1, "Expected one DeepSeek response choice");
+        .map_err(|_| anyhow::anyhow!("Malformed chat completion response"))?;
+    ensure!(choices.len() == 1, "Expected one chat completion choice");
     let Choice {
         finish_reason,
         message,
     } = choices.remove(0);
-    ensure!(message.role == "assistant", "Invalid DeepSeek message role");
+    ensure!(
+        message.role == "assistant",
+        "Invalid chat completion message role"
+    );
     let calls = message.tool_calls.unwrap_or_default();
     let stop_reason = match (finish_reason.as_str(), calls.is_empty()) {
         ("stop", true) => "end_turn",
         ("tool_calls", false) => "tool_use",
-        ("length", _) => bail!("DeepSeek reached the output token limit"),
-        ("content_filter", _) => bail!("DeepSeek refused the request"),
-        _ => bail!("DeepSeek returned an incomplete or inconsistent response"),
+        ("length", _) => bail!("The model reached the output token limit"),
+        ("content_filter", _) => bail!("The model refused the request"),
+        _ => bail!("The model returned an incomplete or inconsistent response"),
     };
-    if thinking && !body.tools.is_empty() {
-        ensure!(
-            message.reasoning_content.is_some(),
-            "DeepSeek omitted reasoning required for tool replay"
-        );
-    }
-    let reasoning = message
-        .reasoning_content
-        .filter(|_| thinking)
-        .map(DeepSeekReasoning);
+    let mut reasoning = None;
     let mut content = Vec::new();
-    if let Some(text) = message.content.filter(|text| !text.trim().is_empty()) {
-        content.push(ResponseBlock::Text { text });
+    if provider == Provider::DeepSeek && thinking {
+        if !body.tools.is_empty() {
+            ensure!(
+                message.reasoning_content.is_some(),
+                "DeepSeek omitted reasoning required for tool replay"
+            );
+        }
+        reasoning = message.reasoning_content.map(ReasoningReplay::DeepSeek);
+    }
+    match message.content {
+        Value::Null => {}
+        Value::String(text) if text.trim().is_empty() => {}
+        Value::String(text) => content.push(ResponseBlock::Text { text }),
+        Value::Array(chunks) if provider == Provider::Mistral => {
+            for chunk in &chunks {
+                match chunk["type"].as_str() {
+                    Some("text") => {
+                        let text = chunk["text"]
+                            .as_str()
+                            .context("Malformed Mistral text chunk")?;
+                        content.push(ResponseBlock::Text { text: text.into() });
+                    }
+                    Some("thinking") if chunk["thinking"].is_array() => {}
+                    _ => bail!("Unexpected Mistral content chunk"),
+                }
+            }
+            if thinking {
+                reasoning = Some(ReasoningReplay::Mistral(chunks));
+            }
+        }
+        _ => bail!("Malformed chat completion content"),
     }
     let mut ids = HashSet::new();
     for message in &body.messages {
@@ -283,21 +361,24 @@ pub(super) fn parse_response(
     }
     for call in calls {
         ensure!(
-            call.kind == "function" && !call.id.trim().is_empty() && ids.insert(call.id.clone()),
-            "Invalid or repeated DeepSeek tool call ID"
+            (call.kind.as_deref() == Some("function")
+                || (provider == Provider::Mistral && call.kind.is_none()))
+                && !call.id.trim().is_empty()
+                && ids.insert(call.id.clone()),
+            "Invalid or repeated tool call ID"
         );
         let tool = body
             .tools
             .iter()
             .find(|tool| tool.name == call.function.name)
-            .context("DeepSeek requested an unavailable tool")?;
+            .context("The model requested an unavailable tool")?;
         let input: Value = serde_json::from_str(&call.function.arguments)
-            .map_err(|_| anyhow::anyhow!("Invalid DeepSeek tool arguments"))?;
+            .map_err(|_| anyhow::anyhow!("Invalid chat completion tool arguments"))?;
         ensure!(
             input.is_object()
                 && schema_matches(&input, &tool.input_schema)
                 && !contains_key(&input, key),
-            "DeepSeek tool arguments do not match the tool schema"
+            "The tool arguments do not match the tool schema"
         );
         content.push(ResponseBlock::ToolUse {
             id: call.id,
@@ -305,7 +386,7 @@ pub(super) fn parse_response(
             input,
         });
     }
-    ensure!(!content.is_empty(), "DeepSeek returned no output");
+    ensure!(!content.is_empty(), "The chat provider returned no output");
     Ok(Response {
         id,
         response_type: "message".into(),
@@ -316,7 +397,11 @@ pub(super) fn parse_response(
         usage: Usage {
             input_tokens: usage.prompt_tokens,
             output_tokens: usage.completion_tokens,
-            cached_input_tokens: usage.prompt_cache_hit_tokens,
+            cached_input_tokens: usage.prompt_cache_hit_tokens.or_else(|| {
+                usage
+                    .prompt_tokens_details
+                    .and_then(|details| details.cached_tokens)
+            }),
             reasoning_tokens: usage
                 .completion_tokens_details
                 .and_then(|details| details.reasoning_tokens),
@@ -325,16 +410,19 @@ pub(super) fn parse_response(
     })
 }
 
-pub(super) fn api_error(status: reqwest::StatusCode) -> String {
+pub(super) fn api_error(provider: Provider, status: reqwest::StatusCode) -> String {
+    let (name, env) = if provider == Provider::Mistral {
+        ("Mistral", "MISTRAL_API_KEY")
+    } else {
+        ("DeepSeek", "DEEPSEEK_API_KEY")
+    };
     match status.as_u16() {
-        401 => {
-            "401 · DeepSeek rejected your API key. Check DEEPSEEK_API_KEY and restart Noah.".into()
-        }
-        402 => "402 · The DeepSeek account has insufficient balance.".into(),
-        403 => "403 · The DeepSeek API key does not have permission for this request.".into(),
-        429 => "429 · DeepSeek rate limit reached. Wait a moment and try again.".into(),
-        500..=599 => format!("{status} · DeepSeek is temporarily unavailable. Please try again."),
-        _ => format!("DeepSeek request failed ({status})."),
+        401 => format!("401 · {name} rejected your API key. Check {env} and restart Noah."),
+        402 => format!("402 · The {name} account has insufficient balance."),
+        403 => format!("403 · The {name} API key does not have permission for this request."),
+        429 => format!("429 · {name} rate limit reached. Wait a moment and try again."),
+        500..=599 => format!("{status} · {name} is temporarily unavailable. Please try again."),
+        _ => format!("{name} request failed ({status})."),
     }
 }
 
@@ -346,6 +434,24 @@ mod tests {
         matchers::{header, method, path},
         Mock, MockServer, Request, ResponseTemplate,
     };
+
+    fn request_body(
+        body: &ApiRequest,
+        model: Option<&str>,
+        thinking: bool,
+        key: &str,
+    ) -> Result<Value> {
+        super::request_body(Provider::DeepSeek, body, model, thinking, key)
+    }
+
+    fn parse_response(
+        payload: Value,
+        body: &ApiRequest,
+        thinking: bool,
+        key: &str,
+    ) -> Result<Response> {
+        super::parse_response(Provider::DeepSeek, payload, body, thinking, key)
+    }
 
     const KEY: &str = "deepseek-test-key";
 
@@ -376,6 +482,166 @@ mod tests {
 
     fn call(id: &str, name: &str, arguments: &str) -> Value {
         json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}})
+    }
+
+    #[test]
+    fn mistral_replays_thinking_and_normalizes_foreign_tool_ids() {
+        let chunks = json!([{"type":"thinking","thinking":[{"type":"text","text":"opaque continuation"}]},
+            {"type":"text","text":"Checking"}]);
+        let mut body = body();
+        let response = super::parse_response(
+            Provider::Mistral,
+            completion(
+                "tool_calls",
+                json!({
+                    "role":"assistant","content":chunks,
+                    "tool_calls":[call("Abc123xYZ","test_disk",r#"{"name":"a"}"#)]
+                }),
+            ),
+            &body,
+            true,
+            KEY,
+        )
+        .unwrap();
+        assert!(!serde_json::to_string(&response)
+            .unwrap()
+            .contains("opaque continuation"));
+        body.messages.push(Message {
+            role: "assistant".into(),
+            content: MessageContent::Blocks(vec![
+                ContentBlock::Text {
+                    text: "Checking".into(),
+                },
+                ContentBlock::ToolUse {
+                    id: "Abc123xYZ".into(),
+                    name: "test_disk".into(),
+                    input: json!({"name":"a"}),
+                },
+                ContentBlock::ToolUse {
+                    id: "foreign_tool_id".into(),
+                    name: "test_disk".into(),
+                    input: json!({"name":"b"}),
+                },
+            ]),
+            reasoning: response.reasoning,
+        });
+        body.messages.push(Message {
+            role: "user".into(),
+            content: MessageContent::Blocks(vec![
+                ContentBlock::ToolResult {
+                    tool_use_id: "Abc123xYZ".into(),
+                    content: "Done".into(),
+                    is_error: None,
+                },
+                ContentBlock::ToolResult {
+                    tool_use_id: "foreign_tool_id".into(),
+                    content: "Denied".into(),
+                    is_error: Some(true),
+                },
+            ]),
+            reasoning: None,
+        });
+        let payload =
+            super::request_body(Provider::Mistral, &body, Some("mistral-5-flash"), true, KEY)
+                .unwrap();
+        let messages = &payload["messages"];
+        let mapped = messages[2]["tool_calls"][1]["id"].as_str().unwrap();
+        assert!(super::valid_mistral_call_id(mapped));
+        assert_eq!(messages[2]["tool_calls"][0]["id"], "Abc123xYZ");
+        assert_eq!(messages[2]["content"], chunks);
+        assert_eq!(
+            messages[4],
+            json!({"role":"tool","tool_call_id":mapped,"name":"test_disk","content":"Tool error: Denied"})
+        );
+        assert_eq!(payload["reasoning_effort"], "high");
+        assert!(payload.get("thinking").is_none());
+    }
+
+    #[tokio::test]
+    async fn mistral_nano_and_flash_share_the_official_transport_and_bounded_auxiliary_usage() {
+        let server = MockServer::start().await;
+        let mut client = LlmClient::with_test_auth(AuthMode::Mistral(KEY.into()), server.uri());
+        Mock::given(method("POST")).and(path("/v1/chat/completions"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
+            .respond_with(|request: &Request| {
+                assert!(!request.headers.contains_key("x-api-key"));
+                let body: Value = request.body_json().unwrap();
+                assert!(!contains_key(&body, KEY));
+                let instructions = body["messages"][0]["content"].as_str().unwrap();
+                let main = !body["tools"].is_null();
+                assert_eq!(body["model"], if main { "mistral-5-flash" } else { "mistral-5-nano" });
+                assert_eq!(body["reasoning_effort"], if main { "high" } else { "none" });
+                assert!(body.get("thinking").is_none());
+                if !main {
+                    assert!(body["max_tokens"].as_u64().unwrap() <= 500);
+                }
+                let text = if instructions.contains("health monitor") {
+                    r#"{"noteworthy":true,"headline":"Disk","detail":"Disk is full."}"#
+                } else if instructions.contains("auto-heal triage") {
+                    r#"{"should_heal":true,"playbook_slug":"test","check_id":"disk","reason":"test"}"#
+                } else { "Test text" };
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "id":"completion","model":body["model"],"choices":[{"finish_reason":"stop",
+                        "message":{"role":"assistant","content":text}}],
+                    "usage":{"prompt_tokens":42,"completion_tokens":12,"prompt_tokens_details":{"cached_tokens":30}}
+                }))
+            }).expect(6).mount(&server).await;
+        assert_eq!(client.generate_title("Test").await.unwrap(), "Test text");
+        assert_eq!(
+            client.generate_session_summary("Test").await.unwrap(),
+            "Test text"
+        );
+        assert_eq!(
+            client.generate_context_summary(None, "Test").await.unwrap(),
+            "Test text"
+        );
+        assert!(
+            client
+                .analyze_diagnostics("disk", KEY)
+                .await
+                .unwrap()
+                .noteworthy
+        );
+        assert!(
+            client
+                .triage_health_issues("{}", "[]")
+                .await
+                .unwrap()
+                .should_heal
+        );
+        client.set_model_preferences(ModelPreferences {
+            model: Some("mistral-5-flash".into()),
+            reasoning: true,
+        });
+        let body = body();
+        assert_eq!(
+            client
+                .send_message(body.messages, body.tools, body.system, None)
+                .await
+                .unwrap()
+                .usage
+                .cached_input_tokens,
+            Some(30)
+        );
+    }
+
+    #[tokio::test]
+    async fn mistral_context_error_reaches_the_compression_path_without_retrying() {
+        let server = MockServer::start().await;
+        let client = LlmClient::with_test_auth(AuthMode::Mistral(KEY.into()), server.uri());
+        Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                "message":"Prompt exceeds the maximum context length"
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let body = body();
+        let error = client
+            .send_message(body.messages, body.tools, body.system, None)
+            .await
+            .unwrap_err();
+        assert!(error.to_string().starts_with("Context limit exceeded:"));
     }
 
     #[test]
@@ -466,7 +732,9 @@ mod tests {
         body.messages.push(Message {
             role: "assistant".into(),
             content: MessageContent::Text("A previous answer".into()),
-            reasoning: Some(DeepSeekReasoning("opaque final continuation".into())),
+            reasoning: Some(ReasoningReplay::DeepSeek(
+                "opaque final continuation".into(),
+            )),
         });
         body.messages.push(Message {
             role: "user".into(),

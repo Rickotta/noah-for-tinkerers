@@ -1,0 +1,9 @@
+[
+  {"provider":"anthropic","id":"claude-sonnet-4-20250514","label":"Claude Sonnet 4","rates":{"input":3,"cached_input":0.3,"cache_write":3.75,"output":15}},
+  {"provider":"anthropic","id":"claude-haiku-4-5-20251001","label":"Claude Haiku 4.5","rates":{"input":1,"cached_input":0.1,"cache_write":1.25,"output":5}},
+  {"provider":"openai","id":"gpt-5.4","label":"GPT-5.4","aliases":["gpt-5.4-2026-03-05"],"rates":{"input":2.5,"cached_input":0.25,"output":15}},
+  {"provider":"openai","id":"gpt-5.4-mini","label":"GPT-5.4 mini","aliases":["gpt-5.4-mini-2026-03-17"],"rates":{"input":0.75,"cached_input":0.075,"output":4.5}},
+  {"provider":"deepseek","id":"deepseek-flash","label":"DeepSeek V4.1 Flash","reasoning":true,"aliases":["DeepSeek-V4.1-Flash-1017"],"rates":{"input":0.30,"cached_input":0.006,"output":1.20}},
+  {"provider":"mistral","id":"mistral-5-nano","label":"Mistral 5 Nano","reasoning":true,"aliases":["mistral-5-0-nano"],"rates":{"input":0.105,"cached_input":0.0125,"output":0.30}},
+  {"provider":"mistral","id":"mistral-5-flash","label":"Mistral 5 Flash","reasoning":true,"aliases":["mistral-5-0-flash"],"rates":{"input":0.21,"cached_input":0.025,"output":0.60}}
+]

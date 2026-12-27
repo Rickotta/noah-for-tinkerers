@@ -22,6 +22,7 @@ use tauri::Manager;
 use tokio::sync::{oneshot, Mutex};
 
 use agent::llm_client::{AuthMode, LlmClient, ModelPreferences, Provider};
+use agent::model_catalog::ModelCatalog;
 use agent::orchestrator::{Orchestrator, PendingApprovals};
 use agent::tool_router::ToolRouter;
 use safety::journal;
@@ -29,6 +30,7 @@ use safety::journal;
 /// Shared application state managed by Tauri.
 pub struct AppState {
     provider_keys: ProviderKeys,
+    model_catalog: Arc<ModelCatalog>,
     pub orchestrator: Mutex<Orchestrator>,
     pub pending_approvals: PendingApprovals,
     pub db: Arc<Mutex<rusqlite::Connection>>,
@@ -50,6 +52,7 @@ pub struct AppState {
 struct ProviderKeys {
     openai: String,
     deepseek: String,
+    mistral: String,
 }
 
 fn launch_key(name: &str) -> String {
@@ -89,6 +92,7 @@ fn initialize_provider(
         Some("anthropic") => return Ok(Provider::Anthropic),
         Some("openai") => return Ok(Provider::OpenAi),
         Some("deepseek") => return Ok(Provider::DeepSeek),
+        Some("mistral") => return Ok(Provider::Mistral),
         _ if legacy_install => Provider::Anthropic,
         _ => Provider::default(),
     };
@@ -104,6 +108,7 @@ fn load_provider_auth(provider: Provider, app_dir: &std::path::Path, keys: &Prov
         Provider::Anthropic => load_anthropic_auth(app_dir),
         Provider::OpenAi => AuthMode::OpenAi(keys.openai.clone()),
         Provider::DeepSeek => AuthMode::DeepSeek(keys.deepseek.clone()),
+        Provider::Mistral => AuthMode::Mistral(keys.mistral.clone()),
     }
 }
 
@@ -114,10 +119,11 @@ fn model_setting(provider: Provider) -> String {
 fn load_model_preferences(
     db: &rusqlite::Connection,
     provider: Provider,
+    catalog: &ModelCatalog,
 ) -> anyhow::Result<ModelPreferences> {
     Ok(journal::get_setting(db, &model_setting(provider))?
         .and_then(|value| serde_json::from_str::<ModelPreferences>(&value).ok())
-        .filter(|preferences| preferences.valid_for(provider))
+        .filter(|preferences| preferences.valid_for(provider, catalog))
         .unwrap_or_default())
 }
 
@@ -212,6 +218,7 @@ pub fn run() {
     let provider_keys = ProviderKeys {
         openai: launch_key("OPENAI_API_KEY"),
         deepseek: launch_key("DEEPSEEK_API_KEY"),
+        mistral: launch_key("MISTRAL_API_KEY"),
     };
     // At desktop startup, before Tauri starts threads or launches child
     // processes, remove the credential from the environment they inherit.
@@ -219,6 +226,7 @@ pub fn run() {
     {
         std::env::remove_var("OPENAI_API_KEY");
         std::env::remove_var("DEEPSEEK_API_KEY");
+        std::env::remove_var("MISTRAL_API_KEY");
     }
 
     // Disable GPU acceleration for WebKit2GTK on Linux to fix GBM/EGL errors
@@ -328,7 +336,8 @@ pub fn run() {
             };
 
             let provider = initialize_provider(&db, legacy_install)?;
-            let preferences = load_model_preferences(&db, provider)?;
+            let model_catalog = Arc::new(ModelCatalog::load(&app_dir));
+            let preferences = load_model_preferences(&db, provider, &model_catalog)?;
 
             // Wrap DB in Arc<Mutex<>> early so tools can share it.
             let db_arc = Arc::new(Mutex::new(db));
@@ -373,6 +382,7 @@ pub fn run() {
 
             let auth = load_provider_auth(provider, &app_dir, &provider_keys);
             let mut llm = LlmClient::with_auth(auth);
+            llm.set_model_catalog(Arc::clone(&model_catalog));
             llm.set_model_preferences(preferences);
 
             let pending_approvals: PendingApprovals =
@@ -418,6 +428,7 @@ pub fn run() {
             // Manage shared state.
             app.manage(AppState {
                 provider_keys: provider_keys.clone(),
+                model_catalog,
                 orchestrator: Mutex::new(orchestrator),
                 pending_approvals,
                 db: db_arc.clone(),
@@ -539,7 +550,7 @@ mod tests {
         let db_path = tmp.path().join("journal.db");
         let db_path = db_path.to_str().unwrap();
         let db = journal::init_db(db_path).unwrap();
-        let keys = ProviderKeys { openai: "openai-test".into(), deepseek: "deepseek-test".into() };
+        let keys = ProviderKeys { openai: "openai-test".into(), deepseek: "deepseek-test".into(), ..Default::default() };
         fs::write(tmp.path().join("api_key.txt"), " sk-ant-test ").unwrap();
         assert!(matches!(
             load_provider_auth(initialize_provider(&db, true).unwrap(), tmp.path(), &keys),
@@ -564,15 +575,15 @@ mod tests {
         let db = journal::init_db(":memory:").unwrap();
         journal::set_setting(&db, "llm_provider", "deepseek").unwrap();
         let provider = initialize_provider(&db, true).unwrap();
-        let keys = ProviderKeys { deepseek: "deepseek-test".into(), openai: "different-key".into() };
+        let keys = ProviderKeys { deepseek: "deepseek-test".into(), openai: "different-key".into(), ..Default::default() };
         assert!(matches!(load_provider_auth(provider, tmp.path(), &keys),
             AuthMode::DeepSeek(key) if key == "deepseek-test"));
         let preferences = ModelPreferences { model: Some("deepseek-flash".into()), reasoning: true };
-        assert!(preferences.valid_for(provider));
-        assert!(!preferences.valid_for(Provider::OpenAi));
+        assert!(preferences.valid_for(provider, &ModelCatalog::default()));
+        assert!(!preferences.valid_for(Provider::OpenAi, &ModelCatalog::default()));
         journal::set_setting(&db, &model_setting(provider), &serde_json::to_string(&preferences).unwrap()).unwrap();
-        assert!(load_model_preferences(&db, provider).unwrap().reasoning);
-        assert!(load_model_preferences(&db, Provider::OpenAi).unwrap().model.is_none());
+        assert!(load_model_preferences(&db, provider, &ModelCatalog::default()).unwrap().reasoning);
+        assert!(load_model_preferences(&db, Provider::OpenAi, &ModelCatalog::default()).unwrap().model.is_none());
     }
 
     #[test]

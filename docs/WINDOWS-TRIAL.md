@@ -66,6 +66,13 @@ and records reported cache-hit and reasoning token counts alongside total
 input and output usage in conversation traces. Request caps, bounded history compression and
 limited retries also apply in DeepSeek mode.
 
+## Use Mistral 5 Nano or Flash
+
+In the launcher, substitute `MISTRAL_API_KEY` for `OPENAI_API_KEY` in both
+places. Choose **Mistral** in Settings and select **Mistral 5 Nano** or
+**Mistral 5 Flash**. See the [provider and usage guide](LLM-PROVIDERS.md)
+for catalog overrides and local usage records.
+
 ## Manual acceptance
 
 With explicit authorization for live use of the selected provider, start with a read-only
@@ -76,19 +83,9 @@ did not run. Live calls may incur charges.
 
 ## Verification
 
-- On Linux, TypeScript, the production Vite build and all 75 frontend tests passed.
-- The full Rust workspace run hit the two previously reproduced playbook
-  failures, `test_builtin_playbooks_not_stale` and `test_reload_picks_up_new_playbooks`.
-  The other 320 tests passed when those cases were filtered out.
-- Local HTTP mocks covered all six DeepSeek entry points, thinking on and off,
-  replay of multiple tool calls and results, replay across turns, malformed
-  calls, authentication errors and a denied action through the real approval
-  gate. OpenAI and Anthropic regression tests also ran.
-- The [GitHub Windows runner](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52078170337)
-  passed the frontend checks and built the native x64 MSVC release and
-  unsigned NSIS installer from commit `1bf7440`.
-- After downloading the published NSIS installer, we matched its SHA-256
-  checksum and confirmed that the payload contains the x64 executable and
-  playbooks. The installer has no Authenticode signature.
-- The interactive Windows VM acceptance checks require a separate run and
-  authorization for any live API usage.
+- On Linux, 61 focused Rust tests and 12 focused frontend tests passed.
+  TypeScript checking and the production frontend build also succeeded.
+- Local HTTP mocks covered Mistral Nano and Flash, tool calling with reasoning,
+  context-limit errors, token accounting and the existing approval gate.
+- No live provider calls or interactive Windows VM tests were made during
+  this build verification.

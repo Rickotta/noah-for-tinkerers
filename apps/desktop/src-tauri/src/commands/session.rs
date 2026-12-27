@@ -171,18 +171,24 @@ pub async fn get_session_summary(
         .collect::<Vec<_>>()
         .join("\n");
 
-    // Truncate to ~2000 chars to keep Haiku call fast
+    // Bound the summary request without splitting UTF-8 characters.
     let truncated = if transcript.len() > 2000 {
-        format!("{}...", &transcript[..2000])
+        format!("{}...", &transcript[..transcript.floor_char_boundary(2000)])
     } else {
         transcript
     };
 
+    let meter = crate::agent::usage_meter::UsageMeter::new(state.model_catalog.clone());
     let orchestrator = state.orchestrator.lock().await;
-    orchestrator
-        .generate_session_summary(&truncated)
-        .await
-        .map_err(|e| format!("Failed to generate summary: {}", e))
+    let result = meter.scope(orchestrator.generate_session_summary(&truncated)).await;
+    drop(orchestrator);
+    let conn = state.db.lock().await;
+    if let Err(error) = journal::save_intervention_usage(
+        &conn, &session_id, "session_summary", if result.is_ok() { "completed" } else { "failed" }, &meter.finish(),
+    ) {
+        eprintln!("[warn] Failed to record summary usage: {error}");
+    }
+    result.map_err(|e| format!("Failed to generate summary: {e}"))
 }
 
 #[tauri::command]

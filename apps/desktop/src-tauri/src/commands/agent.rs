@@ -380,20 +380,41 @@ async fn run_agent_turn(
     message: String,
     is_confirmation: Option<bool>,
 ) -> Result<String, String> {
+    let meter = crate::agent::usage_meter::UsageMeter::new(Arc::clone(&state.model_catalog));
+    let result = meter.scope(run_agent_turn_inner(
+        &state, app_handle, &session_id, message, is_confirmation, &meter,
+    )).await;
+    let conn = state.db.lock().await;
+    if let Err(error) = journal::save_intervention_usage(
+        &conn, &session_id, "turn", if result.is_ok() { "completed" } else { "failed" }, &meter.finish(),
+    ) {
+        eprintln!("[warn] Failed to record intervention usage: {error}");
+    }
+    result
+}
+
+async fn run_agent_turn_inner(
+    state: &AppState,
+    app_handle: tauri::AppHandle,
+    session_id: &str,
+    message: String,
+    is_confirmation: Option<bool>,
+    meter: &crate::agent::usage_meter::UsageMeter,
+) -> Result<String, String> {
     // Persist the user message for session history replay.
     {
         let conn = state.db.lock().await;
         let confirmation = is_confirmation.unwrap_or(false);
         if confirmation {
             if let Err(e) =
-                journal::save_message_with_flags(&conn, &session_id, "user", &message, false, true)
+                journal::save_message_with_flags(&conn, session_id, "user", &message, false, true)
             {
                 eprintln!("[warn] Failed to persist user confirmation message: {}", e);
             }
             if let Err(e) = journal::mark_last_action_taken(&conn, &session_id) {
                 eprintln!("[warn] Failed to mark action taken: {}", e);
             }
-        } else if let Err(e) = journal::save_message(&conn, &session_id, "user", &message) {
+        } else if let Err(e) = journal::save_message(&conn, session_id, "user", &message) {
             eprintln!("[warn] Failed to persist user message: {}", e);
         }
     }
@@ -407,10 +428,11 @@ async fn run_agent_turn(
     let title_handle = if needs_title {
         let llm = orchestrator.llm_clone();
         let msg = message.clone();
-        let sid = session_id.clone();
+        let sid = session_id.to_string();
+        let title_meter = meter.clone();
         let db: Arc<Mutex<rusqlite::Connection>> = Arc::clone(&state.db);
         Some(tokio::spawn(async move {
-            if let Ok(title) = llm.generate_title(&msg).await {
+            if let Ok(title) = title_meter.scope(llm.generate_title(&msg)).await {
                 let conn = db.lock().await;
                 if let Err(e) = journal::update_session_title(&conn, &sid, &title) {
                     eprintln!("[warn] Failed to set session title: {}", e);
@@ -422,26 +444,26 @@ async fn run_agent_turn(
     };
 
     let result = orchestrator
-        .send_message(&session_id, &message, &app_handle, &state.db)
+        .send_message(session_id, &message, &app_handle, &state.db)
         .await
-        .map_err(|e| format!("Agent error: {}", e))?;
+        .map_err(|e| format!("Agent error: {e}"));
+    if let Some(handle) = title_handle {
+        let _ = handle.await;
+    }
+    let result = result?;
 
     {
         let conn = state.db.lock().await;
-        if let Err(e) = journal::save_message(&conn, &session_id, "assistant", &result) {
+        if let Err(e) = journal::save_message(&conn, session_id, "assistant", &result) {
             eprintln!("[warn] Failed to persist assistant message: {}", e);
         }
     }
-    if let Some(session) = orchestrator.get_session(&session_id) {
+    if let Some(session) = orchestrator.get_session(session_id) {
         let count = session.messages.len() as i32;
         let conn = state.db.lock().await;
-        if let Err(e) = journal::update_session_message_count(&conn, &session_id, count) {
+        if let Err(e) = journal::update_session_message_count(&conn, session_id, count) {
             eprintln!("[warn] Failed to update message count: {}", e);
         }
-    }
-
-    if let Some(handle) = title_handle {
-        let _ = handle.await;
     }
 
     Ok(result)

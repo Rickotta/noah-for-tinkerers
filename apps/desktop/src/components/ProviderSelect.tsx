@@ -24,6 +24,7 @@ export function ProviderSelect({
         <option value="anthropic">Anthropic (Claude)</option>
         <option value="openai">OpenAI</option>
         <option value="deepseek">DeepSeek</option>
+        <option value="mistral">Mistral</option>
       </select>
     </label>
   );

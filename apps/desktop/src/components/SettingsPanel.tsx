@@ -106,16 +106,10 @@ export function SettingsPanel() {
 // TODO(byok-ux): let users set the API key from Settings with good
 // ergonomics, not by hand-editing api_key.txt. This is the minimal
 // in-app entry point — paste a key, save, done.
-const MODELS: Record<commands.LlmProvider, string[]> = {
-  anthropic: ["claude-sonnet-4-20250514", "claude-haiku-4-5-20251001"],
-  openai: ["gpt-5.4", "gpt-5.4-mini"],
-  deepseek: ["deepseek-flash"],
-};
-
 function ApiKeySection({ t }: { t: Tt }) {
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [provider, setProvider] = useState<commands.LlmProvider | null>(null);
-  const [model, setModel] = useState<commands.LlmModelPreferences | null>(null);
+  const [model, setModel] = useState<commands.LlmModelOptions | null>(null);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -143,12 +137,18 @@ function ApiKeySection({ t }: { t: Tt }) {
     setError(null);
     try {
       await commands.setLlmModel(provider, preferences);
-      setModel(preferences);
+      setModel((previous) => previous ? { ...previous, ...preferences } : previous);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setSaving(false);
     }
+  }
+
+  function selectModel(id: string) {
+    if (!model) return;
+    const candidate = model.options.find((option) => option.id === (id || model.default_model));
+    void changeModel({ model: id || null, reasoning: Boolean(candidate?.reasoning && model.reasoning) });
   }
 
   async function changeProvider(next: commands.LlmProvider) {
@@ -214,24 +214,27 @@ function ApiKeySection({ t }: { t: Tt }) {
                 className="block w-full mt-1 px-4 py-2 rounded-input bg-bg-input border border-border-primary text-text-primary"
                 value={model.model ?? ""}
                 disabled={saving}
-                onChange={(event) => void changeModel({ ...model, model: event.target.value || null })}
+                onChange={(event) => selectModel(event.target.value)}
               >
-                <option value="">{t(provider === "deepseek" ? "settings.deepSeekDefaultModel" : "settings.defaultModel")}</option>
-                {MODELS[provider].map((id) => <option key={id} value={id}>{id}</option>)}
+                <option value="">{t("settings.defaultModel")} ({model.default_model})</option>
+                {model.options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
             </label>
-            {provider === "deepseek" && (
+            {model.options.some((option) => option.id === (model.model ?? model.default_model) && option.reasoning) && (
               <label className="flex items-center gap-2 mb-3 text-caption text-text-muted">
                 <input
                   type="checkbox"
                   checked={model.reasoning}
                   disabled={saving}
-                  onChange={(event) => void changeModel({ ...model, reasoning: event.target.checked })}
+                  onChange={(event) => void changeModel({ model: model.model, reasoning: event.target.checked })}
                 />
-                {t("settings.deepSeekReasoning")}
+                {t("settings.providerReasoning")}
               </label>
             )}
           </>
+        )}
+        {provider === "mistral" && (
+          <p className="text-caption text-text-muted leading-relaxed">{t("settings.mistralKeyDesc")}</p>
         )}
         {provider === "deepseek" && (
           <p className="text-caption text-text-muted leading-relaxed">{t("settings.deepSeekKeyDesc")}</p>

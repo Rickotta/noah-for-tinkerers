@@ -1,3 +1,6 @@
+use std::sync::Arc;
+
+use super::model_catalog::{ModelCatalog, MISTRAL_DEFAULT};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,6 +69,7 @@ pub enum Provider {
     #[default]
     OpenAi,
     DeepSeek,
+    Mistral,
 }
 
 impl Provider {
@@ -74,7 +78,20 @@ impl Provider {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
             Self::DeepSeek => "deepseek",
+            Self::Mistral => "mistral",
         }
+    }
+    pub fn default_model(self) -> &'static str {
+        match self {
+            Self::Anthropic => MODEL,
+            Self::OpenAi => "gpt-5.4",
+            Self::DeepSeek => chat_completions::FLASH_MODEL,
+            Self::Mistral => MISTRAL_DEFAULT,
+        }
+    }
+
+    pub fn allows_reasoning(self) -> bool {
+        matches!(self, Self::DeepSeek | Self::Mistral)
     }
 }
 
@@ -83,6 +100,7 @@ pub enum AuthMode {
     ApiKey(String),
     OpenAi(String),
     DeepSeek(String),
+    Mistral(String),
 }
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -93,33 +111,51 @@ pub struct ModelPreferences {
 }
 
 impl ModelPreferences {
-    pub fn valid_for(&self, provider: Provider) -> bool {
-        let models: &[&str] = match provider {
-            Provider::Anthropic => &[MODEL, TITLE_MODEL],
-            Provider::OpenAi => &["gpt-5.4", "gpt-5.4-mini"],
-            Provider::DeepSeek => &[deepseek::FLASH_MODEL],
-        };
-        (provider == Provider::DeepSeek || !self.reasoning)
-            && self
-                .model
-                .as_deref()
-                .is_none_or(|model| models.contains(&model))
+    pub fn valid_for(&self, provider: Provider, catalog: &ModelCatalog) -> bool {
+        self.model
+            .as_deref()
+            .is_none_or(|model| catalog.selectable(provider, model).is_some())
+            && (!self.reasoning || self.supports_reasoning(provider, catalog))
+    }
+
+    pub fn supports_reasoning(&self, provider: Provider, catalog: &ModelCatalog) -> bool {
+        provider.allows_reasoning()
+            && catalog
+                .selectable(
+                    provider,
+                    self.model.as_deref().unwrap_or(provider.default_model()),
+                )
+                .is_some_and(|entry| entry.reasoning)
     }
 }
 
-/// DeepSeek requires this opaque field on tool-enabled follow-up requests.
-/// Keep it in memory only and omit it from debug output.
+/// Provider-owned continuation fields. They never enter serialized messages or traces.
 #[derive(Clone)]
-pub struct DeepSeekReasoning(pub(crate) String);
+pub enum ReasoningReplay {
+    DeepSeek(String),
+    Mistral(Vec<Value>),
+}
 
-impl std::fmt::Debug for DeepSeekReasoning {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("[DeepSeek reasoning omitted]")
+impl ReasoningReplay {
+    pub(crate) fn estimated_tokens(&self) -> usize {
+        match self {
+            Self::DeepSeek(text) => text.len().div_ceil(4),
+            Self::Mistral(chunks) => chunks
+                .iter()
+                .map(|chunk| chunk.to_string().len().div_ceil(4))
+                .sum(),
+        }
     }
 }
 
-#[path = "deepseek.rs"]
-mod deepseek;
+impl std::fmt::Debug for ReasoningReplay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[Provider continuation omitted]")
+    }
+}
+
+#[path = "chat_completions.rs"]
+mod chat_completions;
 #[path = "openai.rs"]
 mod openai;
 
@@ -130,7 +166,7 @@ pub struct Message {
     pub role: String,
     pub content: MessageContent,
     #[serde(skip)]
-    pub reasoning: Option<DeepSeekReasoning>,
+    pub reasoning: Option<ReasoningReplay>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -180,7 +216,7 @@ pub struct Response {
     pub stop_reason: Option<String>,
     pub usage: Usage,
     #[serde(skip)]
-    pub reasoning: Option<DeepSeekReasoning>,
+    pub reasoning: Option<ReasoningReplay>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -233,6 +269,7 @@ fn system_text(s: &str) -> Vec<crate::agent::prompts::SystemBlock> {
 pub struct LlmClient {
     auth: AuthMode,
     preferences: ModelPreferences,
+    catalog: Arc<ModelCatalog>,
     client: reqwest::Client,
     direct_client: Option<reqwest::Client>,
     /// Test-only base-URL override (e.g. an unreachable address to force
@@ -404,6 +441,7 @@ impl LlmClient {
         Self {
             auth,
             preferences: ModelPreferences::default(),
+            catalog: Arc::new(ModelCatalog::default()),
             direct_client,
             client,
             #[cfg(test)]
@@ -433,6 +471,10 @@ impl LlmClient {
         self.auth = auth;
     }
 
+    pub(crate) fn set_model_catalog(&mut self, catalog: Arc<ModelCatalog>) {
+        self.catalog = catalog;
+    }
+
     pub fn set_model_preferences(&mut self, preferences: ModelPreferences) {
         self.preferences = preferences;
     }
@@ -444,7 +486,9 @@ impl LlmClient {
     pub fn has_auth(&self) -> bool {
         match &self.auth {
             AuthMode::ApiKey(key) => !key.is_empty() || env_api_url().is_some(),
-            AuthMode::OpenAi(key) | AuthMode::DeepSeek(key) => !key.is_empty(),
+            AuthMode::OpenAi(key) | AuthMode::DeepSeek(key) | AuthMode::Mistral(key) => {
+                !key.is_empty()
+            }
         }
     }
 
@@ -457,6 +501,7 @@ impl LlmClient {
             AuthMode::ApiKey(_) => "api_key",
             AuthMode::OpenAi(_) => "openai_api_key",
             AuthMode::DeepSeek(_) => "deepseek_api_key",
+            AuthMode::Mistral(_) => "mistral_api_key",
         }
     }
 
@@ -465,6 +510,7 @@ impl LlmClient {
             AuthMode::ApiKey(_) => Provider::Anthropic,
             AuthMode::OpenAi(_) => Provider::OpenAi,
             AuthMode::DeepSeek(_) => Provider::DeepSeek,
+            AuthMode::Mistral(_) => Provider::Mistral,
         }
     }
 
@@ -473,6 +519,7 @@ impl LlmClient {
             Provider::Anthropic => "Claude",
             Provider::OpenAi => "OpenAI",
             Provider::DeepSeek => "DeepSeek",
+            Provider::Mistral => "Mistral",
         }
     }
 
@@ -489,20 +536,18 @@ impl LlmClient {
     }
 
     fn direct_url(&self, provider: Provider) -> String {
+        let (origin, path) = match provider {
+            Provider::DeepSeek => ("https://api.deepseek.com", "/chat/completions"),
+            Provider::Mistral => ("https://api.mistral.ai", "/v1/chat/completions"),
+            _ => ("https://api.openai.com", "/v1/responses"),
+        };
         #[cfg(test)]
-        if let Some(url) = &self.api_url_override {
-            let path = if provider == Provider::DeepSeek {
-                "/chat/completions"
-            } else {
-                "/v1/responses"
-            };
-            return format!("{}{}", url.trim_end_matches('/'), path);
-        }
-        if provider == Provider::DeepSeek {
-            "https://api.deepseek.com/chat/completions".to_string()
-        } else {
-            "https://api.openai.com/v1/responses".to_string()
-        }
+        let origin = self
+            .api_url_override
+            .as_deref()
+            .unwrap_or(origin)
+            .trim_end_matches('/');
+        format!("{origin}{path}")
     }
 
     /// Generate a short session title from the first user message using a fast, cheap model.
@@ -754,25 +799,52 @@ impl LlmClient {
         let provider = self.provider();
         let model_override = self.preferences.model.as_deref().filter(|_| main);
         let thinking = main && self.preferences.reasoning;
+        let mut requested_model = body.model.clone();
         let builder = match &self.auth {
             AuthMode::ApiKey(key) => {
                 if let Some(model) = model_override {
                     body.model = model.to_string();
                 }
+                requested_model.clone_from(&body.model);
                 self.client
                     .post(self.api_url())
                     .header("anthropic-version", API_VERSION)
                     .header("x-api-key", key)
                     .json(&body)
             }
-            AuthMode::OpenAi(key) | AuthMode::DeepSeek(key) => {
-                let payload = if provider == Provider::DeepSeek {
-                    anyhow::ensure!(!key.is_empty(), "Set DEEPSEEK_API_KEY and restart Noah.");
-                    deepseek::request_body(&body, self.preferences.model.as_deref(), thinking, key)?
-                } else {
-                    anyhow::ensure!(!key.is_empty(), "Set OPENAI_API_KEY and restart Noah.");
-                    openai::request_body(&body, main, model_override, key)?
+            AuthMode::OpenAi(key) | AuthMode::DeepSeek(key) | AuthMode::Mistral(key) => {
+                let payload = match provider {
+                    Provider::DeepSeek | Provider::Mistral => {
+                        let env = if provider == Provider::Mistral {
+                            "MISTRAL_API_KEY"
+                        } else {
+                            "DEEPSEEK_API_KEY"
+                        };
+                        anyhow::ensure!(!key.is_empty(), "Set {env} and restart Noah.");
+                        let mut payload = chat_completions::request_body(
+                            provider,
+                            &body,
+                            self.preferences.model.as_deref(),
+                            thinking,
+                            key,
+                        )?;
+                        if provider == Provider::Mistral
+                            && !self.preferences.supports_reasoning(provider, &self.catalog)
+                        {
+                            if let Some(fields) = payload.as_object_mut() {
+                                fields.remove("reasoning_effort");
+                            }
+                        }
+                        payload
+                    }
+                    _ => {
+                        anyhow::ensure!(!key.is_empty(), "Set OPENAI_API_KEY and restart Noah.");
+                        openai::request_body(&body, main, model_override, key)?
+                    }
                 };
+                if let Some(model) = payload["model"].as_str() {
+                    requested_model = model.to_string();
+                }
                 self.direct_client
                     .as_ref()
                     .context("Could not initialize the provider HTTP client")?
@@ -782,7 +854,7 @@ impl LlmClient {
             }
         };
         let max_retries = match (provider, main) {
-            (Provider::DeepSeek, true) => 1,
+            (Provider::DeepSeek | Provider::Mistral, true) => 1,
             (_, true) => 3,
             _ => 0,
         };
@@ -809,7 +881,10 @@ impl LlmClient {
                     } else {
                         format!("Can't reach {provider_name} — check your internet connection.")
                     };
-                    if provider == Provider::DeepSeek && !error.is_connect() {
+                    super::usage_meter::record(provider, &requested_model, &Value::Null);
+                    if matches!(provider, Provider::DeepSeek | Provider::Mistral)
+                        && !error.is_connect()
+                    {
                         anyhow::bail!("{message}");
                     }
                     last_error = Some(anyhow::anyhow!(message));
@@ -819,31 +894,27 @@ impl LlmClient {
 
             let status = resp.status();
             if status.is_success() {
-                match &self.auth {
-                    AuthMode::OpenAi(key) => {
-                        let payload = resp.json().await.context("Invalid OpenAI response JSON")?;
-                        return openai::parse_response(payload, &body, key);
+                let payload = match resp.json::<Value>().await {
+                    Ok(payload) => payload,
+                    Err(_) => {
+                        super::usage_meter::record(provider, &requested_model, &Value::Null);
+                        anyhow::bail!("Invalid {} response JSON", self.provider_name());
                     }
-                    AuthMode::DeepSeek(key) => {
-                        let payload = resp
-                            .json()
-                            .await
-                            .context("Invalid DeepSeek response JSON")?;
-                        return deepseek::parse_response(payload, &body, thinking, key);
+                };
+                super::usage_meter::record(provider, &requested_model, &payload);
+                return match &self.auth {
+                    AuthMode::OpenAi(key) => openai::parse_response(payload, &body, key),
+                    AuthMode::DeepSeek(key) | AuthMode::Mistral(key) => {
+                        chat_completions::parse_response(provider, payload, &body, thinking, key)
                     }
-                    AuthMode::ApiKey(_) => {}
-                }
-                let response: Response = resp
-                    .json()
-                    .await
-                    .context("Failed to parse Anthropic API response")?;
-                return Ok(response);
+                    AuthMode::ApiKey(_) => serde_json::from_value(payload)
+                        .context("Failed to parse Anthropic API response"),
+                };
             }
 
-            let error_body = resp
-                .text()
-                .await
-                .unwrap_or_else(|_| "unknown error".to_string());
+            let error_body = resp.text().await.unwrap_or_default();
+            let usage_payload = serde_json::from_str::<Value>(&error_body).unwrap_or(Value::Null);
+            super::usage_meter::record(provider, &requested_model, &usage_payload);
 
             if (main || provider != Provider::Anthropic)
                 && is_context_limit_error(status, &error_body)
@@ -862,9 +933,9 @@ impl LlmClient {
                     status.as_u16() == 429 || status.is_server_error(),
                     openai::api_error(status),
                 ),
-                Provider::DeepSeek => (
+                Provider::DeepSeek | Provider::Mistral => (
                     matches!(status.as_u16(), 429 | 503),
-                    deepseek::api_error(status),
+                    chat_completions::api_error(provider, status),
                 ),
                 Provider::Anthropic => (
                     matches!(status.as_u16(), 429 | 500 | 502 | 503 | 529),

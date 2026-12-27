@@ -126,6 +126,17 @@ pub fn init_db(path: &str) -> Result<Connection> {
         );
         CREATE INDEX IF NOT EXISTS idx_llm_traces_session ON llm_traces(session_id);
 
+        CREATE TABLE IF NOT EXISTS llm_interventions (
+            id          TEXT PRIMARY KEY,
+            session_id  TEXT NOT NULL,
+            timestamp   TEXT NOT NULL,
+            kind        TEXT NOT NULL,
+            status      TEXT NOT NULL,
+            duration_ms INTEGER NOT NULL,
+            usage_json  TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS idx_llm_interventions_session ON llm_interventions(session_id);
+
         CREATE TABLE IF NOT EXISTS artifacts (
             id          TEXT PRIMARY KEY,
             category    TEXT NOT NULL,
@@ -638,6 +649,8 @@ pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
         rusqlite::params![id],
     )
     .context("Failed to delete journal entries")?;
+    conn.execute("DELETE FROM llm_interventions WHERE session_id = ?1", [id])
+        .context("Failed to delete intervention usage")?;
     conn.execute(
         "DELETE FROM llm_traces WHERE session_id = ?1",
         rusqlite::params![id],
@@ -1261,6 +1274,23 @@ pub fn record_telemetry_event(conn: &Connection, event_type: &str, data: &str) -
 }
 
 /// Get a setting value by key.
+pub(crate) fn save_intervention_usage(
+    conn: &Connection,
+    session_id: &str,
+    kind: &str,
+    status: &str,
+    usage: &crate::agent::usage_meter::InterventionUsage,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO llm_interventions (id, session_id, timestamp, kind, status, duration_ms, usage_json)
+         SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+         WHERE EXISTS (SELECT 1 FROM sessions WHERE id = ?2)",
+        rusqlite::params![uuid::Uuid::new_v4().to_string(), session_id, chrono::Utc::now().to_rfc3339(),
+            kind, status, usage.duration_ms, serde_json::to_string(usage)?],
+    )?;
+    Ok(())
+}
+
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     let mut stmt = conn
         .prepare("SELECT value FROM settings WHERE key = ?1")
