@@ -653,6 +653,45 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn mistral_debug_captures_an_unrecognized_http_error_and_exports_the_tool_schema() {
+        let server = MockServer::start().await;
+        let mut client = LlmClient::with_test_auth(AuthMode::Mistral(KEY.into()), server.uri());
+        let directory = tempfile::tempdir().unwrap();
+        let body = body();
+        client.enable_mistral_debug(directory.path().to_path_buf(), body.tools.clone());
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .respond_with(|request: &Request| {
+                let payload: Value = request.body_json().unwrap();
+                assert_eq!(payload["messages"][0]["content"], "private system context");
+                ResponseTemplate::new(400).set_body_json(json!({
+                    "error":{"message":"private vendor response","code":511}
+                }))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let error = client
+            .send_message(body.messages, body.tools.clone(), system_text("private system context"), None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("mistral-chat-error.json"));
+        let read = |file| std::fs::read_to_string(directory.path().join(file)).unwrap();
+        let report_text = read("mistral-chat-error.json");
+        for sensitive in [KEY, "private system context", "private vendor response"] {
+            assert!(!report_text.contains(sensitive));
+        }
+        let report: Value = serde_json::from_str(&report_text).unwrap();
+        assert_eq!(report["response"]["numeric_error_code"], 511);
+        let fixture_text = read("mistral-probe.json");
+        assert!(!fixture_text.contains("private system context"));
+        let fixture: Value = serde_json::from_str(&fixture_text).unwrap();
+        assert_eq!(fixture["tools"][0]["function"]["parameters"], body.tools[0].input_schema);
+        assert_eq!(fixture["tools"][0]["function"]["strict"], false);
+    }
+
     #[test]
     fn mistral_api_error_details_never_echo_free_text() {
         assert_eq!(

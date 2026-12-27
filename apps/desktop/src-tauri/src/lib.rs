@@ -215,6 +215,7 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let mistral_debug = std::env::var("NOAH_MISTRAL_DEBUG").as_deref() == Ok("1");
     let provider_keys = ProviderKeys {
         openai: launch_key("OPENAI_API_KEY"),
         deepseek: launch_key("DEEPSEEK_API_KEY"),
@@ -384,6 +385,9 @@ pub fn run() {
             let mut llm = LlmClient::with_auth(auth);
             llm.set_model_catalog(Arc::clone(&model_catalog));
             llm.set_model_preferences(preferences);
+            if mistral_debug {
+                llm.enable_mistral_debug(app_dir.clone(), router.tool_definitions());
+            }
 
             let pending_approvals: PendingApprovals =
                 Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<bool>>::new()));
@@ -489,6 +493,7 @@ pub fn run() {
             commands::settings::get_auth_mode,
             commands::settings::clear_auth,
             commands::settings::get_app_version,
+            commands::settings::get_build_commit,
             commands::settings::get_telemetry_consent,
             commands::settings::set_telemetry_consent,
             commands::settings::track_event,

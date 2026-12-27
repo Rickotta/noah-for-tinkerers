@@ -156,6 +156,8 @@ impl std::fmt::Debug for ReasoningReplay {
 
 #[path = "chat_completions.rs"]
 mod chat_completions;
+#[path = "mistral_debug.rs"]
+mod mistral_debug;
 #[path = "openai.rs"]
 mod openai;
 
@@ -272,6 +274,7 @@ pub struct LlmClient {
     catalog: Arc<ModelCatalog>,
     client: reqwest::Client,
     direct_client: Option<reqwest::Client>,
+    mistral_debug: Option<Arc<mistral_debug::MistralDebug>>,
     /// Test-only base-URL override (e.g. an unreachable address to force
     /// request failures). Never set in production paths.
     #[cfg(test)]
@@ -443,10 +446,15 @@ impl LlmClient {
             preferences: ModelPreferences::default(),
             catalog: Arc::new(ModelCatalog::default()),
             direct_client,
+            mistral_debug: None,
             client,
             #[cfg(test)]
             api_url_override: None,
         }
+    }
+
+    pub fn enable_mistral_debug(&mut self, directory: std::path::PathBuf, tools: Vec<ToolDef>) {
+        self.mistral_debug = Some(Arc::new(mistral_debug::MistralDebug::new(directory, tools)));
     }
 
     /// Test-only: build a client whose requests target `base_url` instead
@@ -800,6 +808,7 @@ impl LlmClient {
         let model_override = self.preferences.model.as_deref().filter(|_| main);
         let thinking = main && self.preferences.reasoning;
         let mut requested_model = body.model.clone();
+        let mut diagnostic_request = None;
         let builder = match &self.auth {
             AuthMode::ApiKey(key) => {
                 if let Some(model) = model_override {
@@ -845,12 +854,20 @@ impl LlmClient {
                 if let Some(model) = payload["model"].as_str() {
                     requested_model = model.to_string();
                 }
+                if provider == Provider::Mistral && self.mistral_debug.is_some() {
+                    diagnostic_request = Some(payload.clone());
+                }
                 self.direct_client
                     .as_ref()
                     .context("Could not initialize the provider HTTP client")?
                     .post(self.direct_url(provider))
                     .bearer_auth(key)
                     .json(&payload)
+            }
+        };
+        let record_debug = |status, response: &Value| {
+            if let Some((debug, request)) = self.mistral_debug.as_ref().zip(diagnostic_request.as_ref()) {
+                debug.record(request, main, status, response);
             }
         };
         let max_retries = match (provider, main) {
@@ -875,6 +892,7 @@ impl LlmClient {
             {
                 Ok(response) => response,
                 Err(error) => {
+                    record_debug(None, &Value::Null);
                     let provider_name = self.provider_name();
                     let message = if error.is_timeout() {
                         format!("{provider_name} is taking too long to respond. Please try again.")
@@ -898,9 +916,11 @@ impl LlmClient {
                     Ok(payload) => payload,
                     Err(_) => {
                         super::usage_meter::record(provider, &requested_model, &Value::Null);
+                        record_debug(Some(status.as_u16()), &Value::Null);
                         anyhow::bail!("Invalid {} response JSON", self.provider_name());
                     }
                 };
+                record_debug(Some(status.as_u16()), &payload);
                 super::usage_meter::record(provider, &requested_model, &payload);
                 return match &self.auth {
                     AuthMode::OpenAi(key) => openai::parse_response(payload, &body, key),
@@ -914,6 +934,7 @@ impl LlmClient {
 
             let error_body = resp.text().await.unwrap_or_default();
             let usage_payload = serde_json::from_str::<Value>(&error_body).unwrap_or(Value::Null);
+            record_debug(Some(status.as_u16()), &usage_payload);
             super::usage_meter::record(provider, &requested_model, &usage_payload);
 
             if (main || provider != Provider::Anthropic)
@@ -946,6 +967,13 @@ impl LlmClient {
             if provider == Provider::Mistral && matches!(status.as_u16(), 400 | 422) {
                 if let Some(detail) = chat_completions::mistral_error_detail(&usage_payload) {
                     friendly.push_str(&format!(" {detail}."));
+                }
+                if main {
+                    if self.mistral_debug.is_some() {
+                        friendly.push_str(" See mistral-chat-error.json in the local app data directory.");
+                    } else {
+                        friendly.push_str(" Enable NOAH_MISTRAL_DEBUG=1 at launch for a local diagnostic.");
+                    }
                 }
             }
 
