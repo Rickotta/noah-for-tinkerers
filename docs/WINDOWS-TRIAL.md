@@ -1,6 +1,6 @@
 # Noah Trial for Windows x64
 
-Download the installer and `SHA256SUMS.txt` from the [Windows trial prereleases](https://github.com/Rickotta/noah-for-tinkerers/releases).
+Download the installer and `SHA256SUMS.txt` from the [Windows x64 prerelease for build e1a7d4c](https://github.com/Rickotta/noah-for-tinkerers/releases/tag/windows-trial-e1a7d4c36123).
 Run this command in the download directory and compare the hash with the entry for the installer:
 
 ```powershell
@@ -173,6 +173,27 @@ where the real request diverges. Do not send the key, local logs or the raw
 API response. An end-to-end live test on Windows is still required.
 
 The unsigned installer includes the offline Microsoft WebView2 runtime.
+
+## Verification for build `e1a7d4c`
+
+- 88 focused Rust tests and 59 focused frontend tests passed. TypeScript
+  checking and the production frontend build passed. The full Rust suite
+  reported 267 passed and the same two pre-existing playbook failures
+  documented below.
+- Simulated provider tests covered successful and exhausted Nano repairs,
+  unchanged Flash routing and the approval gate after a repaired call.
+  The Italian catalog matched every English UI key and the localized Windows
+  procedures preserved their command literals.
+- The [Windows runner](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52118625820)
+  passed the frontend checks and built the native x64 NSIS installer.
+  The downloaded installer matched SHA-256
+  `9813312ea47627a1532bb0fbbe189761cef1e8d3d7c99df7068df15ac2f9cd11`.
+  It contains the x64 Noah executable with build commit
+  `e1a7d4c36123de857b8c2f843349c2ef9bd12975` and the complete offline Microsoft
+  WebView2 Runtime Installer. The setup executable is unsigned.
+- No live provider calls were made during these checks. The exact field
+  rejected in the reported Nano session and the behavior of the repair
+  flow against the live API still require a test on Windows.
 
 ## Verification for build `cb6506b`
 
