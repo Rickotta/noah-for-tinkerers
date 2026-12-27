@@ -928,7 +928,7 @@ impl LlmClient {
                 anyhow::bail!("Context limit exceeded: {}", error_body);
             }
 
-            let (retryable, friendly) = match provider {
+            let (retryable, mut friendly) = match provider {
                 Provider::OpenAi => (
                     status.as_u16() == 429 || status.is_server_error(),
                     openai::api_error(status),
@@ -942,6 +942,12 @@ impl LlmClient {
                     friendly_api_error(status, &error_body),
                 ),
             };
+
+            if provider == Provider::Mistral && matches!(status.as_u16(), 400 | 422) {
+                if let Some(detail) = chat_completions::mistral_error_detail(&usage_payload) {
+                    friendly.push_str(&format!(" {detail}."));
+                }
+            }
 
             if !retryable || attempt == max_retries {
                 anyhow::bail!("{}", friendly);

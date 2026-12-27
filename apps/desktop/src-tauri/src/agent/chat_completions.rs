@@ -113,9 +113,13 @@ pub(super) fn request_body(
                     match block {
                         ContentBlock::Text { text: value } => text.push(redact(value, key)),
                         ContentBlock::ToolUse { id, name, input } => {
-                            calls.push(json!({"id": wire_id(id), "type":"function", "function":{
+                            let mut call = json!({"id": wire_id(id), "type":"function", "function":{
                                 "name": name, "arguments": serde_json::to_string(input)?
-                            }}));
+                            }});
+                            if provider == Provider::Mistral {
+                                call["index"] = json!(calls.len());
+                            }
+                            calls.push(call);
                             if !result_ids.contains(id.as_str()) {
                                 outputs.push(tool_message(
                                     id,
@@ -182,15 +186,27 @@ pub(super) fn request_body(
         "stream": false,
     });
     if !body.tools.is_empty() {
-        payload["tools"] =
-            json!(body.tools.iter().map(|tool| json!({
-            "type":"function", "function":{
-                "name":tool.name, "description":tool.description, "parameters":tool.input_schema
-            }
-        })).collect::<Vec<_>>());
+        let tools: Vec<_> = body
+            .tools
+            .iter()
+            .map(|tool| {
+                let mut function = json!({
+                    "name":tool.name, "description":tool.description, "parameters":tool.input_schema
+                });
+                if provider == Provider::Mistral {
+                    function["strict"] = json!(false);
+                }
+                json!({"type":"function", "function":function})
+            })
+            .collect();
+        payload["tools"] = json!(tools);
     }
     if provider == Provider::Mistral {
-        payload["reasoning_effort"] = json!(if thinking { "high" } else { "none" });
+        // This optional field is model-specific. Match the regular Chat
+        // Completions request unless reasoning was explicitly enabled.
+        if thinking {
+            payload["reasoning_effort"] = json!("high");
+        }
     } else {
         payload["thinking"] = json!({"type": if thinking { "enabled" } else { "disabled" }});
         if thinking {
@@ -254,7 +270,7 @@ struct Call {
 #[derive(Deserialize)]
 struct Function {
     name: String,
-    arguments: String,
+    arguments: Value,
 }
 
 #[derive(Deserialize)]
@@ -364,6 +380,7 @@ pub(super) fn parse_response(
             (call.kind.as_deref() == Some("function")
                 || (provider == Provider::Mistral && call.kind.is_none()))
                 && !call.id.trim().is_empty()
+                && !(provider == Provider::Mistral && call.id == "null")
                 && ids.insert(call.id.clone()),
             "Invalid or repeated tool call ID"
         );
@@ -372,8 +389,12 @@ pub(super) fn parse_response(
             .iter()
             .find(|tool| tool.name == call.function.name)
             .context("The model requested an unavailable tool")?;
-        let input: Value = serde_json::from_str(&call.function.arguments)
-            .map_err(|_| anyhow::anyhow!("Invalid chat completion tool arguments"))?;
+        let input = match call.function.arguments {
+            Value::String(arguments) => serde_json::from_str(&arguments)
+                .map_err(|_| anyhow::anyhow!("Invalid chat completion tool arguments"))?,
+            object @ Value::Object(_) if provider == Provider::Mistral => object,
+            _ => bail!("Invalid chat completion tool arguments"),
+        };
         ensure!(
             input.is_object()
                 && schema_matches(&input, &tool.input_schema)
@@ -407,6 +428,106 @@ pub(super) fn parse_response(
                 .and_then(|details| details.reasoning_tokens),
         },
         reasoning,
+    })
+}
+
+/// Mistral validation errors can echo prompts, tool inputs or credentials.
+/// Report recognized field paths and reasons, using only application-owned text.
+pub(super) fn mistral_error_detail(payload: &Value) -> Option<String> {
+    let candidate = payload
+        .get("error")
+        .filter(|value| value.is_object())
+        .unwrap_or(payload);
+    let issue = candidate["detail"]
+        .as_array()
+        .and_then(|details| details.first());
+    let field_names = [
+        "reasoning_effort",
+        "tool_call_id",
+        "tool_calls",
+        "parameters",
+        "arguments",
+        "tool_choice",
+        "parallel_tool_calls",
+        "strict",
+        "max_tokens",
+        "messages",
+        "tools",
+        "function",
+        "model",
+        "role",
+        "content",
+        "name",
+        "type",
+        "id",
+    ];
+    let path = issue
+        .and_then(|issue| issue["loc"].as_array())
+        .map(|parts| {
+            parts
+                .iter()
+                .filter_map(|part| {
+                    if let Some(name) = part.as_str().filter(|name| field_names.contains(name)) {
+                        Some(name.to_string())
+                    } else {
+                        part.as_u64()
+                            .filter(|index| *index < 10_000)
+                            .map(|index| index.to_string())
+                    }
+                })
+                .take(8)
+                .collect::<Vec<_>>()
+                .join(".")
+        })
+        .filter(|path| !path.is_empty());
+
+    let message = [
+        candidate["message"].as_str(),
+        candidate["detail"].as_str(),
+        issue.and_then(|issue| issue["msg"].as_str()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::to_ascii_lowercase)
+    .collect::<Vec<_>>()
+    .join(" ");
+    let field = path.or_else(|| {
+        candidate["param"]
+            .as_str()
+            .filter(|name| field_names.contains(name))
+            .or_else(|| {
+                field_names.iter().copied().find(|field| {
+                    // Short schema keys such as 'id' must come from a structured path.
+                    field.len() >= 5 && message.contains(field)
+                })
+            })
+            .map(str::to_string)
+    });
+    let issue_type = issue.and_then(|issue| issue["type"].as_str());
+    let reason = match issue_type {
+        Some("missing") => "a required field is missing",
+        Some("extra_forbidden") => "the field is not accepted",
+        Some("enum" | "literal_error") => "the field value is not accepted",
+        Some("string_type" | "int_type" | "dict_type" | "list_type") => {
+            "the field has the wrong type"
+        }
+        _ if message.contains("not supported") || message.contains("unsupported") => {
+            "the selected model does not support this option"
+        }
+        _ if message.contains("invalid tool schema") || message.contains("json schema") => {
+            "the tool definition did not pass JSON Schema validation"
+        }
+        _ if message.contains("not the same number of function calls and responses") => {
+            "the tool calls and results do not match"
+        }
+        _ if message.contains("unexpected role") => "the message roles are in an invalid order",
+        _ if message.contains("duplicate tool call id") => "a tool call ID was duplicated",
+        _ if field.is_some() => "the field was rejected",
+        _ => return None,
+    };
+    Some(match field {
+        Some(field) => format!("{field} — {reason}"),
+        None => reason.to_string(),
     })
 }
 
@@ -484,6 +605,91 @@ mod tests {
         json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments}})
     }
 
+    #[tokio::test]
+    async fn mistral_first_turn_omits_optional_reasoning_and_surfaces_safe_validation_detail() {
+        let server = MockServer::start().await;
+        let client = LlmClient::with_test_auth(AuthMode::Mistral(KEY.into()), server.uri());
+        Mock::given(method("POST"))
+            .and(path("/v1/chat/completions"))
+            .and(header("authorization", format!("Bearer {KEY}").as_str()))
+            .respond_with(|request: &Request| {
+                let payload: Value = request.body_json().unwrap();
+                assert_eq!(payload["model"], "mistral-5-nano");
+                assert!(payload.get("reasoning_effort").is_none());
+                assert!(payload.get("thinking").is_none());
+                assert_eq!(payload["messages"][0]["role"], "system");
+                assert_eq!(payload["messages"][1]["role"], "user");
+                assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
+                assert_eq!(payload["tools"][0]["type"], "function");
+                assert_eq!(payload["tools"][0]["function"]["name"], "test_disk");
+                assert_eq!(
+                    payload["tools"][0]["function"]["parameters"]["type"],
+                    "object"
+                );
+                assert_eq!(payload["tools"][0]["function"]["strict"], false);
+                ResponseTemplate::new(400).set_body_json(json!({
+                    "detail":[{
+                        "loc":["body","tools",0,"function","parameters", KEY],
+                        "type":"extra_forbidden",
+                        "msg":format!("{KEY} and private log content"),
+                        "input":{"system":"private prompt","path":"C:/Users/Example/private"}
+                    }]
+                }))
+            })
+            .expect(1)
+            .mount(&server)
+            .await;
+        let body = body();
+        let error = client
+            .send_message(body.messages, body.tools, body.system, None)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("400 Bad Request"));
+        assert!(error.contains("tools.0.function.parameters"));
+        assert!(error.contains("the field is not accepted"));
+        for sensitive in [KEY, "private log", "private prompt", "C:/Users"] {
+            assert!(!error.contains(sensitive));
+        }
+    }
+
+    #[test]
+    fn mistral_api_error_details_never_echo_free_text() {
+        assert_eq!(
+            super::mistral_error_detail(
+                &json!({"message": format!("Unsupported reasoning_effort, private input {KEY}")})
+            )
+            .as_deref(),
+            Some("reasoning_effort — the selected model does not support this option"),
+        );
+        assert!(super::mistral_error_detail(&json!({"message": "a private value"})).is_none());
+    }
+
+    #[test]
+    fn mistral_accepts_object_arguments_but_still_checks_tool_schema_and_ids() {
+        let body = body();
+        for (id, arguments, valid) in [
+            ("Abc123xYZ", json!({"name":"disk"}), true),
+            ("Abc123xYZ", json!({"name":123}), false),
+            ("null", json!({"name":"disk"}), false),
+        ] {
+            let result = super::parse_response(
+                Provider::Mistral,
+                completion(
+                    "tool_calls",
+                    json!({
+                        "role":"assistant", "content":"",
+                        "tool_calls":[{"id":id,"type":"function","function":{"name":"test_disk","arguments":arguments}}]
+                    }),
+                ),
+                &body,
+                false,
+                KEY,
+            );
+            assert_eq!(result.is_ok(), valid);
+        }
+    }
+
     #[test]
     fn mistral_replays_thinking_and_normalizes_foreign_tool_ids() {
         let chunks = json!([{"type":"thinking","thinking":[{"type":"text","text":"opaque continuation"}]},
@@ -548,6 +754,8 @@ mod tests {
         let mapped = messages[2]["tool_calls"][1]["id"].as_str().unwrap();
         assert!(super::valid_mistral_call_id(mapped));
         assert_eq!(messages[2]["tool_calls"][0]["id"], "Abc123xYZ");
+        assert_eq!(messages[2]["tool_calls"][0]["index"], 0);
+        assert_eq!(messages[2]["tool_calls"][1]["index"], 1);
         assert_eq!(messages[2]["content"], chunks);
         assert_eq!(
             messages[4],
@@ -570,7 +778,11 @@ mod tests {
                 let instructions = body["messages"][0]["content"].as_str().unwrap();
                 let main = !body["tools"].is_null();
                 assert_eq!(body["model"], if main { "mistral-5-flash" } else { "mistral-5-nano" });
-                assert_eq!(body["reasoning_effort"], if main { "high" } else { "none" });
+                if main {
+                    assert_eq!(body["reasoning_effort"], "high");
+                } else {
+                    assert!(body.get("reasoning_effort").is_none());
+                }
                 assert!(body.get("thinking").is_none());
                 if !main {
                     assert!(body["max_tokens"].as_u64().unwrap() <= 500);

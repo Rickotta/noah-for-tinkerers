@@ -36,9 +36,12 @@ it("uses the provider catalog and saves Mistral model and reasoning preferences"
   await screen.findByRole("option", { name: "GPT-5.4" });
   fireEvent.change(screen.getByLabelText("AI provider"), { target: { value: "mistral" } });
   await screen.findByRole("option", { name: "Mistral 5 Flash" });
+  expect(screen.getByRole("option", { name: "Mistral 5 Nano" })).toBeTruthy();
   expect(screen.getByText(/Set MISTRAL_API_KEY/)).toBeTruthy();
 
   const model = screen.getByLabelText("Conversation model");
+  expect(model).toHaveProperty("value", "");
+  expect(screen.getByRole("option", { name: /default model.*mistral-5-nano/i })).toBeTruthy();
   fireEvent.change(model, { target: { value: "mistral-5-flash" } });
   await waitFor(() => expect(model).toHaveProperty("value", "mistral-5-flash"));
   fireEvent.click(screen.getByRole("checkbox", { name: /enable reasoning/i }));
@@ -47,6 +50,11 @@ it("uses the provider catalog and saves Mistral model and reasoning preferences"
     provider: "mistral", preferences: { model: "mistral-5-flash", reasoning: true },
   });
 
+  fireEvent.change(model, { target: { value: "mistral-5-nano" } });
+  await waitFor(() => expect(model).toHaveProperty("value", "mistral-5-nano"));
+  expect(invoke).toHaveBeenCalledWith("set_llm_model", {
+    provider: "mistral", preferences: { model: "mistral-5-nano", reasoning: true },
+  });
   fireEvent.change(model, { target: { value: "compatible-model" } });
   await waitFor(() => expect(screen.queryByRole("checkbox", { name: /enable reasoning/i })).toBeNull());
   expect(invoke).toHaveBeenCalledWith("set_llm_model", {

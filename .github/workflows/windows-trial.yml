@@ -6,6 +6,7 @@ on:
     paths:
       - .github/workflows/windows-trial.yml
       - apps/desktop/src-tauri/src/agent/model-catalog.json
+      - apps/desktop/src-tauri/tauri.windows.conf.json
   workflow_dispatch:
 
 permissions:
@@ -48,4 +49,4 @@ jobs:
           $checksum = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
           "$checksum  $installer" | Set-Content -Encoding ascii SHA256SUMS.txt
           $tag = "windows-trial-$($env:GITHUB_SHA.Substring(0, 12))"
-          gh release create $tag $installer SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'Noah Windows x64 Trial with Mistral and DeepSeek' --notes-file docs/WINDOWS-TRIAL.md
+          gh release create $tag $installer SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'Noah Windows x64 Trial with offline WebView2' --notes-file docs/WINDOWS-TRIAL.md

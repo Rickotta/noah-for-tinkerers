@@ -81,17 +81,24 @@ visible and that session history is recorded. Then separately verify an
 approved reversible change and a denied change. Confirm the denied change
 did not run. Live calls may incur charges.
 
+## Mistral 400 diagnostics
+
+A direct Nano request succeeded during the Windows test, while the first
+Noah chat request returned HTTP 400. The original build discarded the error
+body, so the exact field rejected by the service remains unconfirmed. The
+new payload omits optional `reasoning_effort` for standard requests, keeps
+Nano as the default, and reports recognized error fields and reasons in
+chat. Raw API text, echoed values and credentials stay out of these errors.
+
+The installer embeds Microsoft's offline WebView2 runtime. Installing
+WebView2 no longer depends on downloading it from the test machine.
+Using a live provider still requires network access.
+
 ## Verification
 
-- On Linux, 62 focused Rust tests and 12 focused frontend tests passed.
+- 64 focused Rust tests and 23 focused frontend tests passed locally.
   TypeScript checking and the production frontend build also succeeded.
-- Local HTTP mocks covered Mistral Nano and Flash, tool calling with reasoning,
-  context-limit errors, token accounting and the existing approval gate.
-- The [GitHub Windows runner](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52080612914)
-  passed the frontend checks and built the native x64 MSVC release and
-  unsigned NSIS installer from commit `59f8be0`.
-- After downloading the published installer, we matched its SHA-256 checksum
-  and verified that it contains the x64 executable and playbooks. The
-  installer has no Authenticode signature.
-- No live provider calls or interactive Windows VM tests were made during
-  this build verification.
+- Request-contract checks and local HTTP mocks covered the initial Nano
+  payload, Flash selection, tool calls and redacted validation details.
+- A live Windows test is still needed for the first Nano and Flash requests
+  and a tool round trip, including the optional reasoning setting.

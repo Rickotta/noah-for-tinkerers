@@ -15,10 +15,10 @@ Noah uses the official [Mistral Chat Completions API](https://docs.mistral.ai/ap
 with the [Nano and Flash public-preview models](https://docs.mistral.ai/resources/release-notes/2026-12-17-mistral-5-nano-and-flash-public-preview).
 
 Mistral uses the same selected model for conversation, diagnostics, triage and
-summaries. Reasoning is off by default. When enabled for conversations on a
-compatible model, Mistral uses the documented `high` effort and keeps thinking
+summaries. Noah leaves the optional reasoning parameter unset by default. When enabled
+for conversations on a compatible model, Noah requests `high` effort and keeps thinking
 chunks in session memory for tool continuation. Titles, summaries and
-diagnostic analysis stay in the low-cost mode. Existing output caps and
+diagnostic analysis leave this parameter unset. Existing output caps and
 history compression apply. All tool execution still passes through Noah's
 existing validation, approval and journal code.
 
