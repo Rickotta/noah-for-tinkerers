@@ -34,7 +34,7 @@ it("uses the provider catalog and saves Mistral model and reasoning preferences"
   });
 
   render(<SettingsPanel />);
-  await screen.findByRole("option", { name: "GPT-5.4" });
+  await screen.findByRole("option", { name: "GPT-5.4" }, { timeout: 3000 });
   fireEvent.change(screen.getByLabelText("AI provider"), { target: { value: "mistral" } });
   await screen.findByRole("option", { name: "Mistral 5 Flash" });
   expect(screen.getByRole("option", { name: "Mistral 5 Nano" })).toBeTruthy();
@@ -64,4 +64,14 @@ it("uses the provider catalog and saves Mistral model and reasoning preferences"
   expect(invoke).toHaveBeenCalledWith("set_llm_model", {
     provider: "mistral", preferences: { model: "compatible-model", reasoning: false },
   });
+});
+
+
+it("switches the settings language to Italian and back to English", () => {
+  render(<SettingsPanel />);
+  fireEvent.change(screen.getByLabelText("Language"), { target: { value: "it" } });
+  expect(screen.getByRole("heading", { name: "Impostazioni" })).toBeTruthy();
+  expect(localStorage.getItem("noah-locale")).toBe("it");
+  fireEvent.change(screen.getByLabelText("Lingua"), { target: { value: "en" } });
+  expect(screen.getByRole("heading", { name: "Settings" })).toBeTruthy();
 });

@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import type { MouseEvent } from "react";
 import { useSessionStore } from "../stores/sessionStore";
@@ -28,6 +29,7 @@ export function SettingsGearIcon() {
  * On Linux/Windows the native title bar + menu bar handle this, so we render nothing.
  */
 export function MainTitleBar() {
+  const { t } = useLocale();
   const sidebarOpen = useSessionStore((s) => s.sidebarOpen);
   const toggleSidebar = useSessionStore((s) => s.toggleSidebar);
 
@@ -52,7 +54,7 @@ export function MainTitleBar() {
       {/* Left: Sidebar toggle (next to traffic lights) */}
       <button
         onClick={toggleSidebar}
-        title={sidebarOpen ? "Hide sidebar" : "Show sidebar"}
+        title={sidebarOpen ? t("sidebar.hide") : t("sidebar.show")}
         className="flex items-center justify-center w-7 h-7 -mt-1 rounded-md text-text-muted hover:text-text-primary hover:bg-bg-tertiary/50 transition-colors cursor-pointer"
       >
         <SidebarToggleIcon />

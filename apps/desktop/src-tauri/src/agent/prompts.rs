@@ -166,6 +166,16 @@ The user has started a knowledge-creation session. They will provide a URL or te
 /// Path is relative to the file containing the macro (src/agent/prompts.rs).
 const PLAYBOOK_AUTHORING_GUIDE: &str = include_str!("../../../../../playbook-authoring-guide.md");
 
+pub fn response_language(locale: &str) -> Option<&'static str> {
+    match locale {
+        "it" => Some("Italian (Italiano)"),
+        "en" => Some("English"),
+        "es" => Some("Spanish (Español)"),
+        "zh" => Some("Chinese (中文)"),
+        _ => None,
+    }
+}
+
 /// Build system prompt blocks optimized for prompt caching.
 ///
 /// Layout: [static prompt (cached)] [dynamic context (per-request)]
@@ -194,15 +204,9 @@ pub fn system_prompt_blocks(
         dynamic.push_str(PLAYBOOK_AUTHORING_GUIDE);
     }
 
-    if let Some(lang) = locale {
-        let language = match lang {
-            "zh" => "Chinese (中文)",
-            "en" => "English",
-            _ => lang,
-        };
+    if let Some(language) = locale.and_then(response_language) {
         dynamic.push_str(&format!(
-            "\n\n## User Language\nThe user's interface is set to {}. Respond in {} unless the user writes in a different language.",
-            language, language
+            "\n\n## User Language\nUse {language} for all user-facing text, including findings, diagnostic procedures, approval reasons, action labels, questions and results. Translate the prose of any playbook instructions you show. Preserve commands, paths, model names, tool identifiers, JSON keys, enum literals and safety requirements exactly."
         ));
     }
 
@@ -222,4 +226,20 @@ pub fn system_prompt(os_context: &str, knowledge_toc: &str) -> String {
         .map(|b| b.text.as_str())
         .collect::<Vec<_>>()
         .join("")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn response_language_changes_without_rewriting_the_protocol() {
+        let italian = system_prompt_blocks("Windows x64", "", Some("it"), "default");
+        let english = system_prompt_blocks("Windows x64", "", Some("en"), "default");
+        assert_eq!(italian[0].text, english[0].text);
+        assert!(italian[1].text.contains("Use Italian (Italiano) for all user-facing text"));
+        assert!(italian[1].text.contains("Preserve commands, paths, model names, tool identifiers, JSON keys, enum literals and safety requirements exactly"));
+        assert!(english[1].text.contains("Use English for all user-facing text"));
+        assert_eq!(response_language("unrecognized"), None);
+    }
 }

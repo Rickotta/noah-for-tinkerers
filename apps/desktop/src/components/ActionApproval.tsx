@@ -58,14 +58,14 @@ export function ActionApproval() {
       await commands.approveAction(pendingApproval.approval_id);
       addMessage({
         role: "system",
-        content: `Approved: ${pendingApproval.reason || "Action approved"}`,
+        content: t("approval.approved", { reason: pendingApproval.reason || t("approval.defaultApproved") }),
       });
     } catch (err) {
       console.error("Failed to approve action:", err);
     } finally {
       setPendingApproval(null);
     }
-  }, [pendingApproval, setPendingApproval, setAutoConfirm, addMessage]);
+  }, [pendingApproval, setPendingApproval, setAutoConfirm, addMessage, t]);
 
   const handleDeny = useCallback(async () => {
     if (!pendingApproval) return;
@@ -78,14 +78,14 @@ export function ActionApproval() {
       await commands.denyAction(pendingApproval.approval_id);
       addMessage({
         role: "system",
-        content: `Skipped: ${pendingApproval.reason || "Action skipped"}`,
+        content: t("approval.skipped", { reason: pendingApproval.reason || t("approval.defaultSkipped") }),
       });
     } catch (err) {
       console.error("Failed to deny action:", err);
     } finally {
       setPendingApproval(null);
     }
-  }, [pendingApproval, setPendingApproval, addMessage]);
+  }, [pendingApproval, setPendingApproval, addMessage, t]);
 
   // Auto-approve when "don't ask again" is active.
   useEffect(() => {

@@ -584,11 +584,15 @@ impl LlmClient {
     }
 
     /// Generate a short session title from the first user message using a fast, cheap model.
-    pub async fn generate_title(&self, user_message: &str) -> Result<String> {
+    pub async fn generate_title(&self, user_message: &str, locale: Option<&str>) -> Result<String> {
+        let mut instructions = "Generate a short title (max 6 words) for a computer support session based on the user's message. Output only the title, nothing else. No quotes.".to_string();
+        if let Some(language) = locale.and_then(crate::agent::prompts::response_language) {
+            instructions.push_str(&format!(" Write the title in {language}."));
+        }
         let body = ApiRequest {
             model: effective_model_or(TITLE_MODEL),
             max_tokens: 30,
-            system: system_text("Generate a short title (max 6 words) for a computer support session based on the user's message. Output only the title, nothing else. No quotes."),
+            system: system_text(&instructions),
             messages: vec![Message {
                 reasoning: None,
                 role: "user".to_string(),

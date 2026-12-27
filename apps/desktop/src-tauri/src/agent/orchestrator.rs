@@ -271,7 +271,7 @@ impl Orchestrator {
         self.cancelled.clone()
     }
 
-    async fn restore_session_if_needed(&mut self, session_id: &str) -> Result<()> {
+    pub(crate) async fn restore_session_if_needed(&mut self, session_id: &str) -> Result<()> {
         if self.sessions.contains_key(session_id) {
             return Ok(());
         }
@@ -377,16 +377,12 @@ impl Orchestrator {
         let mut handle_ui_protocol_error = |reason: String| -> Option<String> {
             ui_protocol_retries += 1;
             if ui_protocol_retries >= 3 {
-                return Some(
-                    json!({
-                        "kind": "info",
-                        "summary": format!(
-                            "I hit an internal response-format issue ({}). Please try again.",
-                            reason
-                        )
-                    })
-                    .to_string(),
-                );
+                let summary = if locale.as_deref() == Some("it") {
+                    format!("La risposta del modello ha un formato non valido ({reason}). Riprova.")
+                } else {
+                    format!("I hit an internal response-format issue ({reason}). Please try again.")
+                };
+                return Some(json!({"kind": "info", "summary": summary}).to_string());
             }
             None
         };
@@ -395,7 +391,12 @@ impl Orchestrator {
         loop {
             // Check for cancellation before each iteration.
             if self.cancelled.load(Ordering::SeqCst) {
-                all_text_parts.push("[INFO] Stopped by user.".to_string());
+                let stopped = if locale.as_deref() == Some("it") {
+                    "[INFO] Operazione interrotta dall’utente."
+                } else {
+                    "[INFO] Stopped by user."
+                };
+                all_text_parts.push(stopped.to_string());
                 return Ok(all_text_parts.join("\n"));
             }
 

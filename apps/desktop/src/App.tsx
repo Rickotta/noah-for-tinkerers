@@ -17,17 +17,8 @@ import { ApiKeyOnboarding } from "./components/ApiKeyOnboarding";
 import { useDebugStore, type DebugEvent } from "./stores/debugStore";
 import { useTheme } from "./hooks/useTheme";
 import { useZoom } from "./hooks/useZoom";
-
-const WINDOW_TITLES = [
-  "Noah — Your Trusted Support",
-  "Noah — The “Computer” Guy",
-  "Noah — Have You Tried Turning It Off?",
-  "Noah — No Ticket Required",
-  "Noah — I Won’t Judge Your Browser Tabs",
-  "Noah — Fixing Things Since Forever",
-  "Noah — Like a Friend Who’s Good With Computers",
-  "Noah — Less Jargon, More Fixing",
-];
+import { useLocale } from "./i18n";
+import { isMac } from "./lib/platform";
 
 function dismissSplash() {
   const splash = document.getElementById("splash");
@@ -41,6 +32,10 @@ function App() {
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
   useTheme(); // Apply saved theme on mount (before setup screen too)
+  const { locale } = useLocale();
+  useEffect(() => {
+    if (isMac) commands.setMenuLocale(locale).catch(() => {});
+  }, [locale]);
 
   // First-launch gate (BYOK): show the TilePicker problem-picker only when
   // the user has no prior chat history. It's a friendly "pick a problem"
@@ -87,15 +82,17 @@ function App() {
 function MainApp() {
   const zoom = useZoom(); // CSS-based zoom via Cmd+/-/0
   const session = useSession();
+  const { tArray } = useLocale();
   const activeView = useSessionStore((s) => s.activeView);
   const addEvent = useDebugStore((s) => s.addEvent);
   const toggle = useDebugStore((s) => s.toggle);
 
   // Set a random cheeky window title on mount.
   useEffect(() => {
-    const title = WINDOW_TITLES[Math.floor(Math.random() * WINDOW_TITLES.length)];
+    const titles = tArray("windowTitles");
+    const title = titles[Math.floor(Math.random() * titles.length)] ?? "Noah";
     getCurrentWindow().setTitle(title).catch(() => {});
-  }, []);
+  }, [tArray]);
 
   // Listen for debug-log events from the Rust backend.
   useEffect(() => {

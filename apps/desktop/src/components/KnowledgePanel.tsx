@@ -1,3 +1,7 @@
+import printerRepairSource from "../../src-tauri/playbooks/windows-printer-repair.md?raw";
+import updateTroubleshootingSource from "../../src-tauri/playbooks/windows-update-troubleshooting.md?raw";
+import printerRepairIt from "../i18n/playbooks/it/windows-printer-repair.md?raw";
+import updateTroubleshootingIt from "../i18n/playbooks/it/windows-update-troubleshooting.md?raw";
 import { useState, useEffect, useCallback, useMemo, useRef, type ReactElement } from "react";
 import { useSessionStore } from "../stores/sessionStore";
 import * as commands from "../lib/tauri-commands";
@@ -31,6 +35,11 @@ interface ParsedPlaybook {
   lastReviewed?: string;
   sections: PlaybookSection[];
 }
+
+const italianPlaybooks = new Map([
+  ["playbooks/windows-printer-repair.md", { source: printerRepairSource, localized: printerRepairIt }],
+  ["playbooks/windows-update-troubleshooting.md", { source: updateTroubleshootingSource, localized: updateTroubleshootingIt }],
+]);
 
 function parsePlaybookContent(content: string, entry?: KnowledgeEntry | null): ParsedPlaybook {
   let body = content;
@@ -70,10 +79,10 @@ function parsePlaybookContent(content: string, entry?: KnowledgeEntry | null): P
   const flushSection = () => { if (currentSection) sections.push(currentSection); currentSection = null; };
   const classifyH2 = (heading: string): PlaybookSection["type"] => {
     const h = heading.toLowerCase();
-    if (h.includes("when to activate") || h.includes("trigger")) return "trigger";
-    if (h.includes("quick check") || h.includes("triage")) return "quick-check";
-    if (h.includes("caveat") || h.includes("notes") || h.includes("warning")) return "caveats";
-    if (h.includes("tools referenced") || h.includes("tools used")) return "tools";
+    if (h.includes("when to activate") || h.includes("trigger") || h === "quando si applica") return "trigger";
+    if (h.includes("quick check") || h.includes("triage") || h === "controllo rapido") return "quick-check";
+    if (h.includes("caveat") || h.includes("notes") || h.includes("warning") || h === "avvertenze") return "caveats";
+    if (h.includes("tools referenced") || h.includes("tools used") || h === "strumenti citati") return "tools";
     return "section";
   };
 
@@ -179,15 +188,18 @@ function PlaybookBody({ lines }: { lines: string[] }) {
 // ── PlaybookView: renders a playbook as a structured artifact ──
 
 function PlaybookView({ content, entry }: { content: string; entry: KnowledgeEntry }) {
-  const pb = parsePlaybookContent(content, entry);
+  const { t, locale } = useLocale();
+  const translation = locale === "it" ? italianPlaybooks.get(entry.path) : undefined;
+  const localized = translation && content.replace(/\r\n/g, "\n").trimEnd() === translation.source.replace(/\r\n/g, "\n").trimEnd();
+  const pb = localized ? parsePlaybookContent(translation.localized) : parsePlaybookContent(content, entry);
   const steps = pb.sections.filter((s) => s.type === "step");
   const trigger = pb.sections.find((s) => s.type === "trigger");
   const quickCheck = pb.sections.find((s) => s.type === "quick-check");
   const caveats = pb.sections.find((s) => s.type === "caveats");
   const otherSections = pb.sections.filter(
-    (s) => s.type === "section" && !s.title.toLowerCase().includes("fix path"),
+    (s) => s.type === "section" && !s.title.toLowerCase().includes("fix path") && !s.title.startsWith("Procedura standard"),
   );
-  const platformLabel: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux", all: "All platforms" };
+  const platformLabel: Record<string, string> = { macos: "macOS", windows: "Windows", linux: "Linux", all: t("knowledgePanel.allPlatforms") };
 
   return (
     <div className="space-y-5">
@@ -204,9 +216,9 @@ function PlaybookView({ content, entry }: { content: string; entry: KnowledgeEnt
             {pb.description && <p className="text-sm text-text-secondary mt-1">{pb.description}</p>}
             <div className="flex items-center gap-2 mt-3 flex-wrap">
               {pb.platform && <span className="inline-flex items-center text-micro text-text-muted bg-bg-tertiary/60 rounded-full px-2 py-0.5">{platformLabel[pb.platform] ?? pb.platform}</span>}
-              {steps.length > 0 && <span className="inline-flex items-center text-micro text-text-muted bg-bg-tertiary/60 rounded-full px-2 py-0.5">{steps.length} step{steps.length !== 1 ? "s" : ""}</span>}
+              {steps.length > 0 && <span className="inline-flex items-center text-micro text-text-muted bg-bg-tertiary/60 rounded-full px-2 py-0.5">{t("knowledgePanel.steps", { count: steps.length })}</span>}
               {pb.author && <span className="inline-flex items-center text-micro text-text-muted bg-bg-tertiary/60 rounded-full px-2 py-0.5">{pb.author}</span>}
-              {pb.lastReviewed && <span className="inline-flex items-center text-micro text-text-muted bg-bg-tertiary/60 rounded-full px-2 py-0.5">reviewed {pb.lastReviewed}</span>}
+              {pb.lastReviewed && <span className="inline-flex items-center text-micro text-text-muted bg-bg-tertiary/60 rounded-full px-2 py-0.5">{t("knowledgePanel.reviewed", { date: pb.lastReviewed })}</span>}
             </div>
           </div>
         </div>
@@ -216,7 +228,7 @@ function PlaybookView({ content, entry }: { content: string; entry: KnowledgeEnt
         <div className="rounded-xl border border-accent-blue/15 bg-accent-blue/4 p-4">
           <div className="flex items-center gap-2 mb-2">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" className="text-accent-blue"><path d="M7 1L8.5 5H13L9.5 8L10.5 13L7 10L3.5 13L4.5 8L1 5H5.5L7 1Z" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round"/></svg>
-            <span className="text-xs font-semibold text-accent-blue uppercase tracking-wider">Activates when</span>
+            <span className="text-xs font-semibold text-accent-blue uppercase tracking-wider">{t("knowledgePanel.activatesWhen")}</span>
           </div>
           <div className="text-sm text-text-primary"><PlaybookBody lines={trigger.lines} /></div>
         </div>
@@ -226,7 +238,7 @@ function PlaybookView({ content, entry }: { content: string; entry: KnowledgeEnt
         <div className="rounded-xl border border-border-primary bg-bg-secondary/40 p-4">
           <div className="flex items-center gap-2 mb-2">
             <svg width="14" height="14" viewBox="0 0 14 14" fill="none" className="text-accent-purple"><circle cx="7" cy="7" r="5.5" stroke="currentColor" strokeWidth="1.2"/><path d="M5 7L6.5 8.5L9 5.5" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round"/></svg>
-            <span className="text-xs font-semibold text-accent-purple uppercase tracking-wider">Quick check</span>
+            <span className="text-xs font-semibold text-accent-purple uppercase tracking-wider">{t("knowledgePanel.quickCheck")}</span>
           </div>
           <div className="text-sm text-text-primary"><PlaybookBody lines={quickCheck.lines} /></div>
         </div>
@@ -234,7 +246,7 @@ function PlaybookView({ content, entry }: { content: string; entry: KnowledgeEnt
 
       {steps.length > 0 && (
         <div className="space-y-0">
-          <div className="text-xs font-semibold text-text-muted uppercase tracking-wider mb-3 px-1">Procedure</div>
+          <div className="text-xs font-semibold text-text-muted uppercase tracking-wider mb-3 px-1">{t("knowledgePanel.procedure")}</div>
           {steps.map((step, i) => (
             <div key={i} className="flex gap-3">
               <div className="flex flex-col items-center flex-shrink-0">
@@ -254,7 +266,7 @@ function PlaybookView({ content, entry }: { content: string; entry: KnowledgeEnt
         <div className="rounded-xl border border-accent-yellow/20 bg-accent-yellow/4 p-4">
           <div className="flex items-center gap-2 mb-2">
             <span className="text-sm">⚠</span>
-            <span className="text-xs font-semibold text-text-secondary uppercase tracking-wider">Caveats</span>
+            <span className="text-xs font-semibold text-text-secondary uppercase tracking-wider">{t("knowledgePanel.caveats")}</span>
           </div>
           <div className="text-sm text-text-primary"><PlaybookBody lines={caveats.lines} /></div>
         </div>
@@ -566,7 +578,7 @@ export function KnowledgeView({ onNewKnowledge }: { onNewKnowledge?: () => void 
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search playbooks..."
+            placeholder={t("knowledgePanel.search")}
             className="w-full pl-9 pr-3 py-2 rounded-lg bg-bg-input border border-border-primary text-caption text-text-primary placeholder-text-muted outline-none focus:border-accent-blue/40 transition-colors"
             onKeyDown={(e) => {
               if (e.key === "Escape") { setSearchQuery(""); searchRef.current?.blur(); }
@@ -609,7 +621,7 @@ export function KnowledgeView({ onNewKnowledge }: { onNewKnowledge?: () => void 
             <button
               onClick={() => setViewMode("grid")}
               className={`p-1.5 rounded transition-colors cursor-pointer ${viewMode === "grid" ? "text-text-primary bg-bg-tertiary/50" : "text-text-muted hover:text-text-secondary"}`}
-              title="Grid view"
+              title={t("knowledgePanel.gridView")}
             >
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                 <rect x="1" y="1" width="5" height="5" rx="1" stroke="currentColor" strokeWidth="1.2" />
@@ -621,7 +633,7 @@ export function KnowledgeView({ onNewKnowledge }: { onNewKnowledge?: () => void 
             <button
               onClick={() => setViewMode("list")}
               className={`p-1.5 rounded transition-colors cursor-pointer ${viewMode === "list" ? "text-text-primary bg-bg-tertiary/50" : "text-text-muted hover:text-text-secondary"}`}
-              title="List view"
+              title={t("knowledgePanel.listView")}
             >
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none">
                 <path d="M1 3H13M1 7H13M1 11H13" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
@@ -638,12 +650,12 @@ export function KnowledgeView({ onNewKnowledge }: { onNewKnowledge?: () => void 
             {searchQuery ? (
               <>
                 <SearchIcon className="text-text-muted mb-3 opacity-40" />
-                <p className="text-sm text-text-muted">No results for &ldquo;{searchQuery}&rdquo;</p>
+                <p className="text-sm text-text-muted">{t("knowledgePanel.noResults", { query: searchQuery })}</p>
                 <button
                   onClick={() => setSearchQuery("")}
                   className="text-xs text-accent-blue mt-2 hover:underline cursor-pointer"
                 >
-                  Clear search
+                  {t("knowledgePanel.clearSearch")}
                 </button>
               </>
             ) : (

@@ -3,7 +3,7 @@ import { openUrl } from "@tauri-apps/plugin-opener";
 import { useTheme, type ThemePreference } from "../hooks/useTheme";
 import * as commands from "../lib/tauri-commands";
 import { ProviderSelect } from "./ProviderSelect";
-import { useLocale } from "../i18n";
+import { LOCALE_OPTIONS, useLocale, type LocalePreference } from "../i18n";
 
 /**
  * BYOK Settings — single stacked column at 760px:
@@ -24,7 +24,7 @@ export function SettingsPanel() {
   }, []);
 
   const { preference: themePref, setTheme } = useTheme();
-  const { t } = useLocale();
+  const { t, preference: language, setLocale } = useLocale();
 
   const handleReportProblem = useCallback(async () => {
     const subject = encodeURIComponent("Noah feedback");
@@ -70,6 +70,23 @@ export function SettingsPanel() {
                 </span>
               </div>
               <AppearanceToggle value={themePref} onChange={setTheme} t={t} />
+            </div>
+          </SettingsCard>
+
+          <SettingsCard>
+            <div className="px-[22px] py-5">
+              <label className="block text-caption text-text-muted">
+                {t("settings.language")}
+                <select
+                  className="block w-full mt-1 px-4 py-2 rounded-input bg-bg-input border border-border-primary text-text-primary"
+                  value={language}
+                  onChange={(event) => setLocale(event.target.value as LocalePreference)}
+                >
+                  {LOCALE_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{t(option.labelKey)}</option>
+                  ))}
+                </select>
+              </label>
             </div>
           </SettingsCard>
 

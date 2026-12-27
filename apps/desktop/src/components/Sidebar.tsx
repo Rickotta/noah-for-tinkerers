@@ -230,7 +230,7 @@ function SessionItem({
       </div>
       {isUnread && (
         <span
-          aria-label="New activity"
+          aria-label={t("sidebar.newActivity")}
           className="w-2 h-2 rounded-full flex-shrink-0"
           style={{
             background: "var(--color-accent-indigo)",
@@ -392,8 +392,8 @@ export function Sidebar({ session }: SidebarProps) {
           {!isMac && (
             <button
               onClick={toggleSidebar}
-              title="Show sidebar"
-              aria-label="Show sidebar"
+              title={t("sidebar.show")}
+              aria-label={t("sidebar.show")}
               className="flex items-center justify-center w-9 h-9 rounded-lg text-text-muted hover:text-text-primary hover:bg-bg-tertiary/50 transition-colors cursor-pointer"
             >
               <SidebarToggleIcon />
@@ -439,7 +439,7 @@ export function Sidebar({ session }: SidebarProps) {
           {!isMac && (
             <button
               onClick={toggleSidebar}
-              title="Hide sidebar"
+              title={t("sidebar.hide")}
               className="flex items-center justify-center w-7 h-7 rounded-md text-text-muted hover:text-text-primary hover:bg-bg-tertiary/50 transition-colors cursor-pointer flex-shrink-0"
             >
               <SidebarToggleIcon />

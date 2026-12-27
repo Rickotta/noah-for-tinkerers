@@ -1,3 +1,4 @@
+import { useLocale } from "../i18n";
 import { useState, useRef, useEffect, useCallback } from "react";
 import { useDebugStore, type DebugEvent } from "../stores/debugStore";
 
@@ -72,6 +73,7 @@ const DEFAULT_HEIGHT = 240;
 const MAX_HEIGHT = 600;
 
 export function DebugPanel() {
+  const { t } = useLocale();
   const isOpen = useDebugStore((s) => s.isOpen);
   const events = useDebugStore((s) => s.events);
   const clear = useDebugStore((s) => s.clear);
@@ -134,7 +136,7 @@ export function DebugPanel() {
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-border-primary select-none">
         <div className="flex items-center gap-2">
           <span className="text-xs font-semibold text-text-primary">
-            Debug
+            {t("debug.title")}
           </span>
           {events.length > 0 && (
             <span className="inline-flex items-center justify-center px-1.5 py-0.5 rounded-full bg-bg-tertiary text-micro text-text-muted font-mono">
@@ -145,14 +147,14 @@ export function DebugPanel() {
         <div className="flex items-center gap-1">
           <button
             onClick={clear}
-            title="Clear log"
+            title={t("debug.clearLog")}
             className="px-2 py-0.5 rounded text-micro text-text-muted hover:text-text-primary hover:bg-bg-tertiary transition-colors cursor-pointer"
           >
-            Clear
+            {t("debug.clear")}
           </button>
           <button
             onClick={() => setOpen(false)}
-            title="Close debug panel"
+            title={t("debug.close")}
             className="w-6 h-6 rounded flex items-center justify-center text-text-muted hover:text-text-primary hover:bg-bg-tertiary transition-colors cursor-pointer"
           >
             <svg
@@ -177,7 +179,7 @@ export function DebugPanel() {
       <div ref={listRef} className="flex-1 overflow-y-auto overflow-x-hidden">
         {events.length === 0 ? (
           <div className="flex items-center justify-center h-full text-text-muted text-xs">
-            Waiting for events...
+            {t("debug.waiting")}
           </div>
         ) : (
           events.map((event, i) => <EventRow key={i} event={event} />)

@@ -943,7 +943,7 @@ mod tests {
                     "usage":{"prompt_tokens":42,"completion_tokens":12,"prompt_tokens_details":{"cached_tokens":30}}
                 }))
             }).expect(6).mount(&server).await;
-        assert_eq!(client.generate_title("Test").await.unwrap(), "Test text");
+        assert_eq!(client.generate_title("Test", None).await.unwrap(), "Test text");
         assert_eq!(
             client.generate_session_summary("Test").await.unwrap(),
             "Test text"
@@ -1187,7 +1187,7 @@ mod tests {
                     "role":"assistant","content":text,"reasoning_content":if main { Some("opaque continuation") } else { None }
                 })))
             }).expect(6).mount(&server).await;
-        assert_eq!(client.generate_title("Test").await.unwrap(), "Test text");
+        assert_eq!(client.generate_title("Test", None).await.unwrap(), "Test text");
         assert_eq!(
             client.generate_session_summary("Test").await.unwrap(),
             "Test text"

@@ -379,10 +379,11 @@ async fn run_agent_turn(
     session_id: String,
     message: String,
     is_confirmation: Option<bool>,
+    locale: Option<String>,
 ) -> Result<String, String> {
     let meter = crate::agent::usage_meter::UsageMeter::new(Arc::clone(&state.model_catalog));
     let result = meter.scope(run_agent_turn_inner(
-        &state, app_handle, &session_id, message, is_confirmation, &meter,
+        &state, app_handle, &session_id, message, is_confirmation, locale.as_deref(), &meter,
     )).await;
     let conn = state.db.lock().await;
     if let Err(error) = journal::save_intervention_usage(
@@ -399,8 +400,17 @@ async fn run_agent_turn_inner(
     session_id: &str,
     message: String,
     is_confirmation: Option<bool>,
+    locale: Option<&str>,
     meter: &crate::agent::usage_meter::UsageMeter,
 ) -> Result<String, String> {
+    let mut orchestrator = state.orchestrator.lock().await;
+    orchestrator.restore_session_if_needed(session_id).await
+        .map_err(|error| error.to_string())?;
+    if let Some(locale) = locale.filter(|locale| crate::agent::prompts::response_language(locale).is_some()) {
+        orchestrator.set_locale(session_id, locale);
+    }
+    let locale = orchestrator.get_locale(session_id);
+
     // Persist the user message for session history replay.
     {
         let conn = state.db.lock().await;
@@ -424,15 +434,15 @@ async fn run_agent_turn_inner(
         journal::session_needs_title(&conn, &session_id).unwrap_or(false)
     };
 
-    let mut orchestrator = state.orchestrator.lock().await;
     let title_handle = if needs_title {
         let llm = orchestrator.llm_clone();
         let msg = message.clone();
         let sid = session_id.to_string();
         let title_meter = meter.clone();
+        let title_locale = locale.clone();
         let db: Arc<Mutex<rusqlite::Connection>> = Arc::clone(&state.db);
         Some(tokio::spawn(async move {
-            if let Ok(title) = title_meter.scope(llm.generate_title(&msg)).await {
+            if let Ok(title) = title_meter.scope(llm.generate_title(&msg, title_locale.as_deref())).await {
                 let conn = db.lock().await;
                 if let Err(e) = journal::update_session_title(&conn, &sid, &title) {
                     eprintln!("[warn] Failed to set session title: {}", e);
@@ -478,8 +488,9 @@ pub async fn send_message(
     session_id: String,
     message: String,
     is_confirmation: Option<bool>,
+    locale: Option<String>,
 ) -> Result<String, String> {
-    run_agent_turn(state, app_handle, session_id, message, is_confirmation).await
+    run_agent_turn(state, app_handle, session_id, message, is_confirmation, locale).await
 }
 
 #[tauri::command]
@@ -489,8 +500,9 @@ pub async fn send_message_v2(
     session_id: String,
     message: String,
     is_confirmation: Option<bool>,
+    locale: Option<String>,
 ) -> Result<SendMessageV2Result, String> {
-    let text = run_agent_turn(state, app_handle, session_id, message, is_confirmation).await?;
+    let text = run_agent_turn(state, app_handle, session_id, message, is_confirmation, locale).await?;
     let assistant_ui = parse_assistant_ui(&text);
     Ok(SendMessageV2Result { text, assistant_ui })
 }
@@ -502,6 +514,7 @@ pub async fn send_user_event(
     session_id: String,
     event_type: UserEventType,
     payload: Option<String>,
+    locale: Option<String>,
 ) -> Result<SendMessageV2Result, String> {
     let (message, is_confirmation) = match event_type {
         UserEventType::UserConfirm => ("Go ahead".to_string(), Some(true)),
@@ -523,7 +536,7 @@ pub async fn send_user_event(
         }
     };
 
-    let text = run_agent_turn(state, app_handle, session_id, message, is_confirmation).await?;
+    let text = run_agent_turn(state, app_handle, session_id, message, is_confirmation, locale).await?;
     let assistant_ui = parse_assistant_ui(&text);
     Ok(SendMessageV2Result { text, assistant_ui })
 }

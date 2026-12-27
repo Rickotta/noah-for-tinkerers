@@ -419,11 +419,13 @@ export async function sendMessageV2(
   sessionId: string,
   message: string,
   isConfirmation?: boolean,
+  locale?: string,
 ): Promise<SendMessageV2Result> {
   return await invoke<SendMessageV2Result>("send_message_v2", {
     sessionId,
     message,
     isConfirmation,
+    ...(locale && { locale }),
   });
 }
 
@@ -431,11 +433,13 @@ export async function sendUserEvent(
   sessionId: string,
   eventType: UserEventType,
   payload?: string,
+  locale?: string,
 ): Promise<SendMessageV2Result> {
   return await invoke<SendMessageV2Result>("send_user_event", {
     sessionId,
     eventType,
     payload,
+    ...(locale && { locale }),
   });
 }
 
@@ -444,6 +448,10 @@ export async function recordActionConfirmation(
   message: string,
 ): Promise<void> {
   await invoke<void>("record_action_confirmation", { sessionId, message });
+}
+
+export async function setMenuLocale(locale: string): Promise<void> {
+  return invoke("set_menu_locale", { locale });
 }
 
 export async function setLocale(sessionId: string, locale: string): Promise<void> {

@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback } from "react";
 import en from "./en.json";
+import it from "./it.json";
 import es from "./es.json";
 import zh from "./zh.json";
 import { deviceLabel, osName } from "../lib/platform";
 
-export type Locale = "en" | "es" | "zh";
+export type Locale = "en" | "it" | "es" | "zh";
 export type LocalePreference = "auto" | Locale;
 export type LocaleOption = {
   value: LocalePreference;
@@ -14,9 +15,10 @@ export type LocaleOption = {
 
 const STORAGE_KEY = "noah-locale";
 
-const messages: Record<Locale, Record<string, unknown>> = { en, es, zh };
+const messages: Record<Locale, Record<string, unknown>> = { en, it, es, zh };
 export const LOCALE_OPTIONS: LocaleOption[] = [
   { value: "auto", labelKey: "settings.auto", descKey: "settings.langAutoDesc" },
+  { value: "it", labelKey: "settings.langItalian", descKey: "settings.langItDesc" },
   { value: "en", labelKey: "settings.langEnglish", descKey: "settings.langEnDesc" },
   { value: "es", labelKey: "settings.langSpanish", descKey: "settings.langEsDesc" },
   { value: "zh", labelKey: "settings.langChinese", descKey: "settings.langZhDesc" },
@@ -24,12 +26,13 @@ export const LOCALE_OPTIONS: LocaleOption[] = [
 
 function getStored(): LocalePreference {
   const v = localStorage.getItem(STORAGE_KEY);
-  if (v === "en" || v === "es" || v === "zh") return v;
-  return "auto";
+  if (v === "auto" || v === "en" || v === "it" || v === "es" || v === "zh") return v;
+  return "it";
 }
 
 function detectLocale(): Locale {
   const lang = navigator.language.toLowerCase();
+  if (lang.startsWith("it")) return "it";
   if (lang.startsWith("es")) return "es";
   if (lang.startsWith("zh")) return "zh";
   return "en";
@@ -42,6 +45,7 @@ function resolveLocale(pref: LocalePreference): Locale {
 
 /** Look up a nested key like "chat.placeholder" in a messages object. */
 function lookup(obj: Record<string, unknown>, key: string): unknown {
+  if (Object.prototype.hasOwnProperty.call(obj, key)) return obj[key];
   const parts = key.split(".");
   let current: unknown = obj;
   for (const part of parts) {
@@ -108,6 +112,7 @@ const _listeners = new Set<() => void>();
 function setGlobalLocale(pref: LocalePreference) {
   _preference = pref;
   _locale = resolveLocale(pref);
+  document.documentElement.lang = _locale;
   localStorage.setItem(STORAGE_KEY, pref);
   for (const fn of _listeners) fn();
 }

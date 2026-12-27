@@ -450,7 +450,7 @@ mod tests {
             })
             .expect(6)
             .mount(&server).await;
-        assert_eq!(client.generate_title("Test").await.unwrap(), "Test text");
+        assert_eq!(client.generate_title("Test", None).await.unwrap(), "Test text");
         assert_eq!(
             client.generate_session_summary("Test").await.unwrap(),
             "Test text"
@@ -515,7 +515,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert_eq!(client.generate_title("Test").await.unwrap(), "Claude title");
+        assert_eq!(client.generate_title("Test", None).await.unwrap(), "Claude title");
     }
 
     #[tokio::test]
@@ -533,7 +533,7 @@ mod tests {
                 .expect(1)
                 .mount(&server)
                 .await;
-            let error = client.generate_title("Test").await.unwrap_err().to_string();
+            let error = client.generate_title("Test", None).await.unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
             assert!(!error.contains(message));
         }
@@ -574,7 +574,7 @@ mod tests {
             .expect(1)
             .mount(&server)
             .await;
-        assert!(client.generate_title("Test").await.is_err());
+        assert!(client.generate_title("Test", None).await.is_err());
         assert!(other_server.received_requests().await.unwrap().is_empty());
     }
 }

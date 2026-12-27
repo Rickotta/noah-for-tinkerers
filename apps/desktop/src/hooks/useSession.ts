@@ -1,7 +1,7 @@
 import { useEffect, useCallback } from "react";
 import { useSessionStore, type SessionMode } from "../stores/sessionStore";
 import { useChatStore } from "../stores/chatStore";
-import { currentLocale } from "../i18n";
+import { currentLocale, t } from "../i18n";
 import * as commands from "../lib/tauri-commands";
 
 // Re-export from store so consumers can use either import path.
@@ -61,7 +61,7 @@ export function useSession(): UseSessionReturn {
       console.error("Failed to create session:", err);
       addMessage({
         role: "system",
-        content: `Failed to start session: ${err instanceof Error ? err.message : String(err)}`,
+        content: t("errors.sessionStart"),
       });
     }
   }, [setSession, setSessionMode, prependSession, addMessage, clearMessages]);
@@ -111,8 +111,7 @@ export function useSession(): UseSessionReturn {
             {
               id: "no-messages",
               role: "system",
-              content:
-                "This session's conversation was not saved. (Message recording was added in a later version.)",
+              content: t("errors.sessionNotRecorded"),
               timestamp: Date.now(),
             },
           ]);

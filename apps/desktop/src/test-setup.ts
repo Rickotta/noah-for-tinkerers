@@ -44,3 +44,6 @@ if (typeof globalThis.localStorage?.getItem !== "function") {
     configurable: true,
   });
 }
+
+// Tests that assert existing English copy opt into English. Locale tests reset storage.
+localStorage.setItem("noah-locale", "en");

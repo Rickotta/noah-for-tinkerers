@@ -17,7 +17,7 @@ import * as commands from "../lib/tauri-commands";
 import { NoahIcon } from "./NoahIcon";
 import { FindingsGrid } from "./FindingsGrid";
 import { StepsList } from "./StepsList";
-import { useLocale } from "../i18n";
+import { t as translate, useLocale } from "../i18n";
 import QRCode from "qrcode";
 
 const showToolCalls = import.meta.env.DEV;
@@ -31,7 +31,7 @@ function QrCodeImage({ data }: { data: string }) {
   if (!src) return null;
   return (
     <div className="flex justify-center py-3">
-      <img src={src} alt="QR Code" className="rounded-lg" width={200} height={200} />
+      <img src={src} alt={translate("chat.qrCode")} className="rounded-lg" width={200} height={200} />
     </div>
   );
 }
@@ -449,6 +449,7 @@ function MarkdownSummary({ text }: { text: string }) {
 // ── Tool Call Display ──
 
 function ToolCallItem({ toolCall }: { toolCall: ToolCall }) {
+  const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
 
   const statusColor = {
@@ -480,14 +481,14 @@ function ToolCallItem({ toolCall }: { toolCall: ToolCall }) {
       {expanded && (
         <div className="px-3 py-2 border-t border-border-primary text-xs space-y-2">
           <div>
-            <span className="text-text-muted">Input:</span>
+            <span className="text-text-muted">{t("chat.toolInput")}</span>
             <pre className="mt-1 p-2 rounded bg-bg-primary text-text-secondary font-mono text-micro overflow-x-auto whitespace-pre-wrap break-all">
               {JSON.stringify(toolCall.input, null, 2)}
             </pre>
           </div>
           {toolCall.result && (
             <div>
-              <span className="text-text-muted">Result:</span>
+              <span className="text-text-muted">{t("chat.toolResult")}</span>
               <pre className="mt-1 p-2 rounded bg-bg-primary text-text-secondary font-mono text-micro overflow-x-auto whitespace-pre-wrap break-all">
                 {toolCall.result}
               </pre>
@@ -1540,7 +1541,7 @@ function ActivityLog({ activity, defaultExpanded, t }: { activity: ActivityEntry
           {expanded ? t("chat.hideUnderTheHood") : t("chat.underTheHood")}
         </button>
         {!expanded && (
-          <span className="text-micro text-text-muted/50">{activity.length} events</span>
+          <span className="text-micro text-text-muted/50">{translate("chat.eventCount", { count: activity.length })}</span>
         )}
       </div>
       {expanded && (
@@ -1833,7 +1834,7 @@ export function ChatPanel() {
             <>
               <button
                 onClick={handleCancelProcessing}
-                title="Stop processing"
+                title={t("chat.stopProcessing")}
                 disabled={isStopping}
                 className="flex items-center justify-center w-9 h-9 rounded-lg bg-accent-red/15 text-accent-red hover:bg-accent-red/25 disabled:opacity-70 disabled:cursor-not-allowed transition-all duration-200 cursor-pointer"
               >
@@ -1851,7 +1852,7 @@ export function ChatPanel() {
             <button
               onClick={handleSubmit}
               disabled={!input.trim()}
-              aria-label="Send to Noah"
+              aria-label={t("chat.sendToNoah")}
               className={`
                 flex items-center justify-center w-11 h-11 rounded-2xl
                 cursor-pointer ${input.trim() ? "btn-launch" : "btn-launch"}

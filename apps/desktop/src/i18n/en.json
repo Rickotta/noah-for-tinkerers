@@ -32,7 +32,13 @@
     "diagnosticChecks": "Ran {count} diagnostic check{s}",
     "plusDiagnostics": "+ {count} diagnostic check{s}",
     "followUp": "Follow up on a previous issue",
-    "checkOn": "Check on: {title}"
+    "checkOn": "Check on: {title}",
+    "qrCode": "QR code",
+    "toolInput": "Input",
+    "toolResult": "Result",
+    "stopProcessing": "Stop processing",
+    "sendToNoah": "Send to Noah",
+    "eventCount": "{count} event{s}"
   },
   "welcome": {
     "greeting": "Hey, I'm Noah",
@@ -71,7 +77,10 @@
     "today": "Today, {time}",
     "yesterday": "Yesterday, {time}",
     "settings": "Settings",
-    "settingsUpdateAvailable": "Settings · Update available"
+    "settingsUpdateAvailable": "Settings · Update available",
+    "newActivity": "New activity",
+    "show": "Show sidebar",
+    "hide": "Hide sidebar"
   },
   "onboarding": {
     "key": {
@@ -131,7 +140,8 @@
         "desc": "Tell me in your own words",
         "hint": "Tell me what's going on..."
       }
-    }
+    },
+    "loading": "Getting things ready"
   },
   "setup.taglines": [
     "Find the cause. See the plan. Approve the fix.",
@@ -219,7 +229,9 @@
     "apiKeyInvalid": "That doesn't look like an Anthropic API key (it should start with sk-ant-).",
     "apiKeySaved": "Saved.",
     "apiKeySaving": "Saving…",
-    "apiKeySave": "Save key"
+    "apiKeySave": "Save key",
+    "langItalian": "Italiano",
+    "langItDesc": "Always use Italian."
   },
   "health": {
     "title": "Scorecards",
@@ -291,7 +303,11 @@
     "defaultReason": "Noah needs your OK to continue.",
     "deny": "No thanks",
     "approve": "Go ahead",
-    "approveAll": "Approve all"
+    "approveAll": "Approve all",
+    "approved": "Approved: {reason}",
+    "skipped": "Skipped: {reason}",
+    "defaultApproved": "Action approved",
+    "defaultSkipped": "Action skipped"
   },
   "update": {
     "available": "Noah v{version} is available.",
@@ -316,7 +332,19 @@
     "noEntries": "No entries in this tab yet.",
     "confirm": "Confirm",
     "cancel": "Cancel",
-    "delete": "Delete"
+    "delete": "Delete",
+    "allPlatforms": "All platforms",
+    "steps": "{count} step{s}",
+    "reviewed": "reviewed {date}",
+    "activatesWhen": "Activates when",
+    "quickCheck": "Quick check",
+    "procedure": "Procedure",
+    "caveats": "Caveats",
+    "search": "Search playbooks...",
+    "gridView": "Grid view",
+    "listView": "List view",
+    "noResults": "No results for “{query}”",
+    "clearSearch": "Clear search"
   },
   "changeLog": {
     "title": "Action Log",
@@ -438,5 +466,36 @@
     "openedSettings": "Opened Settings",
     "openedFile": "Opened a file",
     "ranRepairTool": "Ran repair tool"
-  }
+  },
+  "debug": {
+    "title": "Debug",
+    "clearLog": "Clear log",
+    "clear": "Clear",
+    "close": "Close debug panel",
+    "waiting": "Waiting for events..."
+  },
+  "errors": {
+    "sessionStart": "Could not start the session.",
+    "sessionNotRecorded": "This session's conversation was not saved. Message recording was added in a later version.",
+    "toolArguments": "The tool arguments do not match the tool schema ({tool}, {detail}).",
+    "apiStatus": "{provider} API request failed (HTTP {status}).",
+    "debugReport": " See mistral-chat-error.json in the local app data directory.",
+    "debugEnable": " Set NOAH_MISTRAL_DEBUG=1 at launch for a local diagnostic.",
+    "timeout": "{provider} is taking too long to respond. Try again.",
+    "connection": "Could not reach {provider}. Check your internet connection.",
+    "rateLimit": "{provider} rate limit reached. Wait a moment and try again.",
+    "keyMissing": "Set {key} and restart Noah.",
+    "contextLimit": "The provider rejected the input length.",
+    "chat": "Noah could not complete the request. Try again."
+  },
+  "windowTitles": [
+    "Noah — Your Trusted Support",
+    "Noah — The “Computer” Guy",
+    "Noah — Have You Tried Turning It Off?",
+    "Noah — No Ticket Required",
+    "Noah — I Won’t Judge Your Browser Tabs",
+    "Noah — Fixing Things Since Forever",
+    "Noah — Like a Friend Who’s Good With Computers",
+    "Noah — Less Jargon, More Fixing"
+  ]
 }

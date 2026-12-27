@@ -213,6 +213,51 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::
     Ok(())
 }
 
+fn set_native_menu(app: &tauri::AppHandle, locale: &str) -> tauri::Result<()> {
+    // Windows and Linux use their window manager's title bar and controls.
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let italian = |it, en| if locale == "it" { it } else { en };
+    let app_menu = SubmenuBuilder::new(app, "Noah")
+        .about_with_text(italian("Informazioni su Noah", "About Noah"), None)
+        .separator()
+        .services_with_text(italian("Servizi", "Services"))
+        .separator()
+        .hide_with_text(italian("Nascondi Noah", "Hide Noah"))
+        .hide_others_with_text(italian("Nascondi le altre", "Hide Others"))
+        .show_all_with_text(italian("Mostra tutte", "Show All"))
+        .separator()
+        .quit_with_text(italian("Esci da Noah", "Quit Noah"))
+        .build()?;
+    let edit_menu = SubmenuBuilder::new(app, italian("Modifica", "Edit"))
+        .undo_with_text(italian("Annulla", "Undo"))
+        .redo_with_text(italian("Ripeti", "Redo"))
+        .separator()
+        .cut_with_text(italian("Taglia", "Cut"))
+        .copy_with_text(italian("Copia", "Copy"))
+        .paste_with_text(italian("Incolla", "Paste"))
+        .select_all_with_text(italian("Seleziona tutto", "Select All"))
+        .build()?;
+    let view_menu = SubmenuBuilder::new(app, italian("Vista", "View"))
+        .item(&PredefinedMenuItem::fullscreen(app, Some(italian("Schermo intero", "Toggle Full Screen")))?)
+        .build()?;
+    let window_menu = SubmenuBuilder::new(app, italian("Finestra", "Window"))
+        .minimize_with_text(italian("Riduci a icona", "Minimize"))
+        .item(&PredefinedMenuItem::maximize(app, Some(italian("Ingrandisci", "Zoom")))?)
+        .separator()
+        .close_window_with_text(italian("Chiudi finestra", "Close Window"))
+        .build()?;
+    let menu = MenuBuilder::new(app)
+        .item(&app_menu)
+        .item(&edit_menu)
+        .item(&view_menu)
+        .item(&window_menu)
+        .build()?;
+    app.set_menu(menu)?;
+    Ok(())
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let mistral_debug = std::env::var("NOAH_MISTRAL_DEBUG").as_deref() == Ok("1");
@@ -257,51 +302,8 @@ pub fn run() {
                 app.deep_link().handle_cli_arguments(std::env::args());
             }
 
-            // Native menu bar — macOS only.
-            // On Linux/Windows the WM provides window controls and the menu bar
-            // just wastes vertical space with macOS-specific items (Services, Hide, etc.).
             if cfg!(target_os = "macos") {
-                let app_menu = SubmenuBuilder::new(app, "Noah")
-                    .about(None)
-                    .separator()
-                    .services()
-                    .separator()
-                    .hide()
-                    .hide_others()
-                    .show_all()
-                    .separator()
-                    .quit()
-                    .build()?;
-
-                let edit_menu = SubmenuBuilder::new(app, "Edit")
-                    .undo()
-                    .redo()
-                    .separator()
-                    .cut()
-                    .copy()
-                    .paste()
-                    .select_all()
-                    .build()?;
-
-                let view_menu = SubmenuBuilder::new(app, "View")
-                    .item(&PredefinedMenuItem::fullscreen(app, None)?)
-                    .build()?;
-
-                let window_menu = SubmenuBuilder::new(app, "Window")
-                    .minimize()
-                    .item(&PredefinedMenuItem::maximize(app, None)?)
-                    .separator()
-                    .close_window()
-                    .build()?;
-
-                let menu = MenuBuilder::new(app)
-                    .item(&app_menu)
-                    .item(&edit_menu)
-                    .item(&view_menu)
-                    .item(&window_menu)
-                    .build()?;
-
-                app.set_menu(menu)?;
+                set_native_menu(app.handle(), "it")?;
             }
 
             // Initialise the journal database.
@@ -499,6 +501,7 @@ pub fn run() {
             commands::settings::track_event,
             commands::settings::get_feedback_context,
             commands::settings::set_locale,
+            commands::settings::set_menu_locale,
             commands::settings::set_session_mode,
             commands::settings::link_dashboard,
             commands::settings::unlink_dashboard,

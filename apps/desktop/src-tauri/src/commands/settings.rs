@@ -162,6 +162,11 @@ pub async fn track_event(
 
 
 #[tauri::command]
+pub fn set_menu_locale(app: tauri::AppHandle, locale: String) -> Result<(), String> {
+    crate::set_native_menu(&app, &locale).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 pub async fn set_locale(
     state: State<'_, AppState>,
     session_id: String,
