@@ -497,5 +497,48 @@
     "Noah — Fixing Things Since Forever",
     "Noah — Like a Friend Who’s Good With Computers",
     "Noah — Less Jargon, More Fixing"
-  ]
+  ],
+  "portable": {
+    "title": "Diagnostic tools",
+    "description": "Use built-in diagnostics and import selected metrics from tools you run yourself.",
+    "back": "Back",
+    "working": "Working…",
+    "refresh": "Refresh catalog",
+    "detected": "Detected items",
+    "empty": "Copy programs or documentation into Tools to add them to the catalog.",
+    "error": "Operation failed. Check whether the intervention is busy and whether the drive is connected and writable.",
+    "reports": "Reports",
+    "importHelp": "Copy the diagnostic report to this intervention using the file name below. Noah reads a limited set of numeric metrics.",
+    "cases": "Interventions",
+    "caseHelp": "Opening an intervention restarts Noah and asks for the API key again.",
+    "newCase": "New intervention",
+    "active": "Active",
+    "open": "Open",
+    "deletePermanently": "Delete permanently",
+    "keyDescription": "Enter the selected provider’s API key. The key stays in memory until you close Noah or change provider.",
+    "keyPlaceholder": "Enter the API key",
+    "keyUse": "Use key for this launch",
+    "exported": "Report saved to {path}",
+    "status": {
+      "documentation": "Documentation",
+      "rejected": "Rejected",
+      "archive_only": "Archive checked for inventory only",
+      "unverified": "Unverified",
+      "recognised": "Name recognised, identity unverified",
+      "identity_changed": "Hash changed",
+      "identity_matched": "Declared hash matched"
+    },
+    "dependencies": {
+      "smartmontools": "Raw device access may require elevation.",
+      "librehardwaremonitor": "Requires .NET and may require a sensor driver.",
+      "sysinternals": "Check the Microsoft license and use local diagnostics only.",
+      "crystaldiskinfo": "Some devices require elevation.",
+      "cpu-z": "Check the CPUID license and driver requirements.",
+      "diskspd": "Requires a separate test file and operator approval for any benchmark."
+    },
+    "identityHelp": "Compare this hash with a trusted source. Recording it establishes file identity only.",
+    "version": "Version (optional)",
+    "recordHash": "Record this hash",
+    "reviewIdentity": "Review file identity"
+  }
 }

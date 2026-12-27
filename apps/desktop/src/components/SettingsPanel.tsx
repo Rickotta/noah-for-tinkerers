@@ -14,7 +14,7 @@ import { LOCALE_OPTIONS, useLocale, type LocalePreference } from "../i18n";
  *
  * Aurora is reserved strictly for the commit moment.
  */
-export function SettingsPanel() {
+export function SettingsPanel({ portable = false }: { portable?: boolean }) {
   const [version, setVersion] = useState("");
   const [commit, setCommit] = useState<string | null>(null);
 
@@ -54,7 +54,7 @@ export function SettingsPanel() {
 
         <div className="space-y-[18px]">
           {/* ── API key card ─────────────────────────────────────── */}
-          <ApiKeySection t={t} />
+          <ApiKeySection t={t} portable={portable} />
 
           {/* ── Appearance card ──────────────────────────────────── */}
           <SettingsCard>
@@ -91,7 +91,7 @@ export function SettingsPanel() {
           </SettingsCard>
 
           {/* ── Privacy card ─────────────────────────────────────── */}
-          <PrivacySection t={t} />
+          {!portable && <PrivacySection t={t} />}
 
           {/* ── Help & feedback card ─────────────────────────────── */}
           <SettingsCard>
@@ -125,7 +125,7 @@ export function SettingsPanel() {
 // TODO(byok-ux): let users set the API key from Settings with good
 // ergonomics, not by hand-editing api_key.txt. This is the minimal
 // in-app entry point — paste a key, save, done.
-function ApiKeySection({ t }: { t: Tt }) {
+function ApiKeySection({ t, portable }: { t: Tt; portable: boolean }) {
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [provider, setProvider] = useState<commands.LlmProvider | null>(null);
   const [model, setModel] = useState<commands.LlmModelOptions | null>(null);
@@ -188,7 +188,7 @@ function ApiKeySection({ t }: { t: Tt }) {
   }
 
   const handleSave = useCallback(async () => {
-    if (provider !== "anthropic" || saving) return;
+    if (!provider || (!portable && provider !== "anthropic") || saving) return;
     setError(null);
     setSaved(false);
     const trimmed = value.trim();
@@ -196,7 +196,7 @@ function ApiKeySection({ t }: { t: Tt }) {
       setError(t("settings.apiKeyEmpty"));
       return;
     }
-    if (!trimmed.startsWith("sk-ant-")) {
+    if (provider === "anthropic" && !trimmed.startsWith("sk-ant-")) {
       setError(t("settings.apiKeyInvalid"));
       return;
     }
@@ -211,7 +211,7 @@ function ApiKeySection({ t }: { t: Tt }) {
     } finally {
       setSaving(false);
     }
-  }, [provider, saving, value, t]);
+  }, [provider, saving, value, t, portable]);
 
   return (
     <SettingsCard>
@@ -255,22 +255,23 @@ function ApiKeySection({ t }: { t: Tt }) {
             )}
           </>
         )}
-        {provider === "mistral" && (
+        {!portable && provider === "mistral" && (
           <p className="text-caption text-text-muted leading-relaxed">{t("settings.mistralKeyDesc")}</p>
         )}
-        {provider === "deepseek" && (
+        {!portable && provider === "deepseek" && (
           <p className="text-caption text-text-muted leading-relaxed">{t("settings.deepSeekKeyDesc")}</p>
         )}
-        {provider === "openai" && (
+        {!portable && provider === "openai" && (
           <p className="text-caption text-text-muted leading-relaxed">{t("settings.openAiKeyDesc")}</p>
         )}
-        {provider === "anthropic" && (
+        {(provider === "anthropic" || portable) && (
           <>
             <p className="text-caption text-text-muted leading-relaxed mb-3">
-              {t("settings.apiKeyDesc")}
+              {t(portable ? "portable.keyDescription" : "settings.apiKeyDesc")}
             </p>
             <input
               type="password"
+              autoComplete="off"
               value={value}
               onChange={(e) => {
                 setValue(e.target.value);
@@ -279,7 +280,7 @@ function ApiKeySection({ t }: { t: Tt }) {
               onKeyDown={(e) => {
                 if (e.key === "Enter") handleSave();
               }}
-              placeholder={t("settings.apiKeyPlaceholder")}
+              placeholder={t(portable ? "portable.keyPlaceholder" : "settings.apiKeyPlaceholder")}
               className="w-full px-4 py-2.5 rounded-xl bg-bg-input border border-border-primary text-sm text-text-primary placeholder-text-muted outline-none focus:border-border-focus transition-colors"
             />
             {saved && (
@@ -292,7 +293,7 @@ function ApiKeySection({ t }: { t: Tt }) {
               disabled={saving}
               className="btn-commit mt-3 px-3.5 py-2 rounded-input text-caption font-semibold cursor-pointer disabled:opacity-50"
             >
-              {saving ? t("settings.apiKeySaving") : t("settings.apiKeySave")}
+              {saving ? t("settings.apiKeySaving") : t(portable ? "portable.keyUse" : "settings.apiKeySave")}
             </button>
           </>
         )}

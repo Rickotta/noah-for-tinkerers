@@ -497,5 +497,48 @@
     "Noah — Risolvo problemi da sempre",
     "Noah — Come un amico bravo con i computer",
     "Noah — Meno gergo, più soluzioni"
-  ]
+  ],
+  "portable": {
+    "title": "Strumenti diagnostici",
+    "description": "Usa la diagnostica integrata e importa i dati essenziali degli strumenti che esegui manualmente.",
+    "back": "Indietro",
+    "working": "Operazione in corso…",
+    "refresh": "Aggiorna catalogo",
+    "detected": "Elementi rilevati",
+    "empty": "Copia programmi o documentazione in Tools per aggiungerli al catalogo.",
+    "error": "Operazione non riuscita. Controlla se l’intervento è in corso e se l’unità è collegata e scrivibile.",
+    "reports": "Report",
+    "importHelp": "Copia il report nell’intervento con il nome indicato. Noah legge solo i valori numerici previsti.",
+    "cases": "Interventi",
+    "caseHelp": "Aprire un intervento riavvia Noah e richiede di nuovo la chiave API.",
+    "newCase": "Nuovo intervento",
+    "active": "Attivo",
+    "open": "Apri",
+    "deletePermanently": "Elimina definitivamente",
+    "keyDescription": "Inserisci la chiave API del provider selezionato. Resta in memoria fino alla chiusura di Noah o al cambio di provider.",
+    "keyPlaceholder": "Inserisci la chiave API",
+    "keyUse": "Usa la chiave per questo avvio",
+    "exported": "Report salvato in {path}",
+    "status": {
+      "documentation": "Documentazione",
+      "rejected": "Respinto",
+      "archive_only": "Archivio controllato per il solo inventario",
+      "unverified": "Da verificare",
+      "recognised": "Nome riconosciuto, identità da verificare",
+      "identity_changed": "Hash cambiato",
+      "identity_matched": "Hash dichiarato corrispondente"
+    },
+    "dependencies": {
+      "smartmontools": "L’accesso diretto al dispositivo può richiedere privilegi elevati.",
+      "librehardwaremonitor": "Richiede .NET e può richiedere un driver per i sensori.",
+      "sysinternals": "Verifica la licenza Microsoft e usa la sola diagnostica locale.",
+      "crystaldiskinfo": "Alcuni dispositivi richiedono privilegi elevati.",
+      "cpu-z": "Verifica la licenza CPUID e i requisiti del driver.",
+      "diskspd": "Richiede un file di test dedicato e approvazione dell’operatore per ogni benchmark."
+    },
+    "identityHelp": "Confronta l’hash con una fonte attendibile. La registrazione identifica il file e non autorizza l’esecuzione.",
+    "version": "Versione (facoltativa)",
+    "recordHash": "Registra questo hash",
+    "reviewIdentity": "Verifica identità del file"
+  }
 }

@@ -11,10 +11,12 @@ const CONSOLE_URL = "https://console.anthropic.com/settings/keys";
 interface ApiKeyOnboardingProps {
   /** Called once a valid key has been saved. */
   onComplete: () => void;
+  portable?: boolean;
+  onTools?: () => void;
 }
 
 /** First-run provider and credential setup. */
-export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
+export function ApiKeyOnboarding({ onComplete, portable = false, onTools }: ApiKeyOnboardingProps) {
   const { t } = useLocale();
   const [provider, setProvider] = useState<commands.LlmProvider | null>(null);
   const [value, setValue] = useState("");
@@ -43,26 +45,27 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
   }
 
   const handleSave = useCallback(async () => {
-    if (provider !== "anthropic" || saving) return;
+    if (!provider || (!portable && provider !== "anthropic") || saving) return;
     setError(null);
     const trimmed = value.trim();
     if (!trimmed) {
       setError(t("settings.apiKeyEmpty"));
       return;
     }
-    if (!trimmed.startsWith("sk-ant-")) {
+    if (provider === "anthropic" && !trimmed.startsWith("sk-ant-")) {
       setError(t("settings.apiKeyInvalid"));
       return;
     }
     setSaving(true);
     try {
       await commands.setApiKey(trimmed);
+      setValue("");
       onComplete();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
       setSaving(false);
     }
-  }, [provider, saving, value, t, onComplete]);
+  }, [provider, saving, value, t, onComplete, portable]);
 
   return (
     <div
@@ -95,7 +98,7 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
               </span>
               <h1 className="text-title font-bold text-text-primary">{t("onboarding.key.providerTitle")}</h1>
               <p className="text-body text-text-muted mt-2 leading-relaxed">
-                {t(provider === "mistral"
+                {t(portable ? "portable.keyDescription" : provider === "mistral"
                   ? "settings.mistralKeyDesc"
                   : provider === "deepseek"
                   ? "settings.deepSeekKeyDesc"
@@ -105,10 +108,12 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
 
             <div className="card-soft px-5 py-5">
               <ProviderSelect provider={provider} disabled={saving} onChange={changeProvider} />
-              {provider === "anthropic" && (
+              {provider && (portable || provider === "anthropic") && (
                 <>
                   <input
                     type="password"
+                    autoComplete="off"
+                    aria-label={t("settings.apiKey")}
                     value={value}
                     autoFocus
                     onChange={(e) => {
@@ -118,7 +123,7 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
                     onKeyDown={(e) => {
                       if (e.key === "Enter") handleSave();
                     }}
-                    placeholder={t("settings.apiKeyPlaceholder")}
+                    placeholder={t(portable ? "portable.keyPlaceholder" : "settings.apiKeyPlaceholder")}
                     className="w-full px-4 py-2.5 rounded-input bg-bg-input border border-border-primary text-sm text-text-primary placeholder-text-muted outline-none focus:border-border-focus transition-colors"
                   />
                   <button
@@ -126,7 +131,7 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
                     disabled={saving}
                     className="btn-launch w-full mt-3 inline-flex items-center justify-center gap-2 rounded-btn px-5 py-3 text-body font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    {saving ? t("settings.apiKeySaving") : t("onboarding.key.save")}
+                    {saving ? t("settings.apiKeySaving") : t(portable ? "portable.keyUse" : "onboarding.key.save")}
                     {!saving && <ArrowRight size={16} />}
                   </button>
                 </>
@@ -134,7 +139,8 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
               {error && <p className="text-caption text-accent-red mt-2">{error}</p>}
             </div>
 
-            {provider === "anthropic" && <div className="mt-5 flex flex-col items-center gap-2 text-center">
+            {portable && <button className="text-caption mt-4" onClick={onTools}>{t("portable.title")}</button>}
+            {!portable && provider === "anthropic" && <div className="mt-5 flex flex-col items-center gap-2 text-center">
               <p className="text-caption text-text-muted leading-relaxed">{t("onboarding.key.where")}</p>
               <button
                 onClick={() => openUrl(CONSOLE_URL).catch(() => {})}

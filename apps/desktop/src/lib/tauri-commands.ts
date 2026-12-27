@@ -469,3 +469,36 @@ export async function storeSecret(
 ): Promise<void> {
   await invoke<void>("store_secret", { sessionId, secretName, secretValue });
 }
+
+export interface PortableInfo {
+  cases: Array<{ id: string; created: string | null; active: boolean }>;
+  reports: string;
+}
+
+export interface PortableCatalog {
+  tools: Array<{
+    path: string; name: string; adapter: string | null; version: string | null;
+    sha256: string | null; status: string;
+  }>;
+  adapters: Array<{ id: string; name: string; report: string }>;
+}
+
+export function portableInfo(): Promise<PortableInfo | null> {
+  return invoke("portable_info");
+}
+
+export function portableCatalog(): Promise<PortableCatalog> {
+  return invoke("portable_catalog");
+}
+
+export function portableOpenCase(id?: string): Promise<void> {
+  return invoke("portable_open_case", { id });
+}
+
+export function portableDeleteCase(id: string): Promise<void> {
+  return invoke("portable_delete_case", { id });
+}
+
+export function portableApproveIdentity(path: string, sha256: string, version: string): Promise<void> {
+  return invoke("portable_approve_identity", { path, sha256, version });
+}

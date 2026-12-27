@@ -243,12 +243,14 @@ function SessionItem({
 }
 
 interface SidebarProps {
+  portable?: boolean;
   session: {
     startNewProblem: (mode?: SessionMode) => Promise<void>;
   };
 }
 
-export function Sidebar({ session }: SidebarProps) {
+export function Sidebar({ session, portable = false }: SidebarProps) {
+  const [exportedPath, setExportedPath] = useState<string | null>(null);
   const sidebarOpen = useSessionStore((s) => s.sidebarOpen);
   const activeView = useSessionStore((s) => s.activeView);
   const setActiveView = useSessionStore((s) => s.setActiveView);
@@ -295,6 +297,7 @@ export function Sidebar({ session }: SidebarProps) {
     async (sessionId: string, title: string) => {
       try {
         const markdown = await commands.exportSession(sessionId);
+        if (portable) { setExportedPath(markdown); return; }
         const blob = new Blob([markdown], { type: "text/markdown" });
         const url = URL.createObjectURL(blob);
         const a = document.createElement("a");
@@ -308,7 +311,7 @@ export function Sidebar({ session }: SidebarProps) {
         console.error("Failed to export session:", err);
       }
     },
-    [],
+    [portable],
   );
 
   const handleDelete = useCallback(
@@ -385,6 +388,12 @@ export function Sidebar({ session }: SidebarProps) {
   // install lives in SettingsPanel.AboutCard — this is just the
   // discoverability cue.
 
+  const portableButton = portable && (
+    <button className="px-2 py-2 text-caption text-left text-text-secondary" onClick={() => setActiveView("diagnostics")}>
+      {t("portable.title")}
+    </button>
+  );
+
   if (!sidebarOpen) {
     return (
       <div className="w-14 flex-shrink-0 bg-bg-secondary border-r border-border-primary flex flex-col h-full">
@@ -421,6 +430,8 @@ export function Sidebar({ session }: SidebarProps) {
 
   return (
     <div className="w-64 flex-shrink-0 bg-bg-secondary border-r border-border-primary flex flex-col h-full">
+      {portableButton}
+      {exportedPath && <p className="px-2 text-micro break-all" role="status">{t("portable.exported", { path: exportedPath })}</p>}
       {/* Nav section */}
       <div className="px-2 pt-2 pb-2 space-y-1">
         {/* New chat + sidebar collapse (on non-macOS, collapse lives here) */}

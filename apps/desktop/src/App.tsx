@@ -9,6 +9,7 @@ import { ActionApproval } from "./components/ActionApproval";
 import { Sidebar } from "./components/Sidebar";
 import { KnowledgeView } from "./components/KnowledgePanel";
 import { DebugPanel } from "./components/DebugPanel";
+import { PortableTools } from "./components/PortableTools";
 import { SettingsPanel } from "./components/SettingsPanel";
 import { SessionSummary } from "./components/SessionSummary";
 import { useSessionStore } from "./stores/sessionStore";
@@ -29,6 +30,8 @@ function dismissSplash() {
 }
 
 function App() {
+  const [portable, setPortable] = useState<boolean | null>(null);
+  const [toolPanel, setToolPanel] = useState(false);
   const [needsSetup, setNeedsSetup] = useState<boolean | null>(null);
   const [hasApiKey, setHasApiKey] = useState<boolean | null>(null);
   useTheme(); // Apply saved theme on mount (before setup screen too)
@@ -44,6 +47,7 @@ function App() {
   // the app. A failed probe fails *open* (skip the picker) so nobody is
   // stranded on the gate.
   useEffect(() => {
+    commands.portableInfo().then((info) => setPortable(Boolean(info))).catch(() => setPortable(false));
     commands
       .listSessions()
       .then((sessions) => setNeedsSetup(sessions.length === 0))
@@ -59,27 +63,30 @@ function App() {
 
   // Dismiss the splash only once BOTH gates resolve (avoids a blank flash).
   useEffect(() => {
-    if (needsSetup !== null && hasApiKey !== null) dismissSplash();
-  }, [needsSetup, hasApiKey]);
+    if (needsSetup !== null && hasApiKey !== null && portable !== null) dismissSplash();
+  }, [needsSetup, hasApiKey, portable]);
 
   // Still checking → keep the splash up.
-  if (needsSetup === null || hasApiKey === null) return null;
+  if (needsSetup === null || hasApiKey === null || portable === null) return null;
 
   // No API key yet → key gate (the BYOK analog of the paywall moment). Once a
   // valid key is saved we continue into the normal first-run flow.
+  if (portable && toolPanel) {
+    return <div className="flex h-screen bg-bg-primary text-text-primary"><PortableTools onClose={() => setToolPanel(false)} /></div>;
+  }
   if (!hasApiKey) {
-    return <ApiKeyOnboarding onComplete={() => setHasApiKey(true)} />;
+    return <ApiKeyOnboarding portable={portable} onTools={() => setToolPanel(true)} onComplete={() => setHasApiKey(true)} />;
   }
 
   // First run → problem picker. Seeds the first chat turn, then drops into the app.
-  if (needsSetup) {
+  if (needsSetup && !portable) {
     return <TilePickerScreen onComplete={() => setNeedsSetup(false)} />;
   }
 
-  return <MainApp />;
+  return <MainApp portable={portable} />;
 }
 
-function MainApp() {
+function MainApp({ portable }: { portable: boolean }) {
   const zoom = useZoom(); // CSS-based zoom via Cmd+/-/0
   const session = useSession();
   const { tArray } = useLocale();
@@ -122,18 +129,20 @@ function MainApp() {
 
       {/* Body: sidebar + main content */}
       <div className="flex flex-1 min-h-0 relative">
-        <Sidebar session={session} />
+        <Sidebar session={session} portable={portable} />
 
         {/* Only the main content area zooms — title bar & sidebar stay fixed */}
         <div className="flex flex-col flex-1 min-w-0 origin-top-left" style={{ zoom }}>
           <SessionSummary />
-          {activeView === "knowledge" ? (
+          {portable && activeView === "diagnostics" ? (
+            <PortableTools onClose={() => useSessionStore.getState().setActiveView("chat")} />
+          ) : !portable && activeView === "knowledge" ? (
             <KnowledgeView onNewKnowledge={async () => {
               useSessionStore.getState().setActiveView("chat");
               await session.startNewProblem("learn");
             }} />
           ) : activeView === "settings" ? (
-            <SettingsPanel />
+            <SettingsPanel portable={portable} />
           ) : (
             <ChatPanel />
           )}
