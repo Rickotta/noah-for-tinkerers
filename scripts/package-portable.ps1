@@ -38,37 +38,38 @@ try {
         $runtimeUrl,
         "CAB SHA-256 $((Get-FileHash -LiteralPath $cab -Algorithm SHA256).Hash.ToLowerInvariant())"
     )
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    [System.IO.Compression.ZipFile]::CreateFromDirectory($layout, $outputPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
     if ($SmokeTest) {
-        $app = Start-Process -FilePath (Join-Path $layout 'Avvia-Noah.exe') -PassThru
+        # Exercise the actual ZIP from a separate directory. Embedded data
+        # directories remain empty even when WebView holds a file at shutdown.
+        $testRoot = Join-Path $root 'Test di avvio è'
+        [System.IO.Compression.ZipFile]::ExtractToDirectory($outputPath, $testRoot)
+        $testLayout = Join-Path $testRoot 'Noah-Portable'
+        $app = Start-Process -FilePath (Join-Path $testLayout 'Avvia-Noah.exe') -PassThru
         try {
             $deadline = (Get-Date).AddSeconds(50)
             $ready = $false
-            $fixedPath = Join-Path $runtime 'WebView2'
+            $fixedPath = Join-Path $testLayout 'Runtime\WebView2'
             do {
                 Start-Sleep -Seconds 1
                 $app.Refresh()
                 if ($app.HasExited) { throw "Portable smoke process exited with code $($app.ExitCode)." }
-                $journals = @(Get-ChildItem (Join-Path $layout 'Sessions') -Recurse -Filter journal.db)
+                $journals = @(Get-ChildItem (Join-Path $testLayout 'Sessions') -Recurse -Filter journal.db)
                 $renderers = @(Get-CimInstance Win32_Process -Filter "Name='msedgewebview2.exe'" |
                     Where-Object { $_.ExecutablePath -and $_.ExecutablePath.StartsWith($fixedPath, [StringComparison]::OrdinalIgnoreCase) })
                 $ready = $app.MainWindowHandle -ne 0 -and $journals.Count -eq 1 -and $renderers.Count -gt 0
             } until ($ready -or (Get-Date) -ge $deadline)
             if (-not $ready) { throw 'Portable smoke did not find the app window, USB-layout journal and fixed WebView2 process.' }
-            Write-Output 'Portable launch verified on the GitHub Windows runner using a path with spaces and Unicode.'
+            Write-Output 'Portable ZIP launch verified on the GitHub Windows runner using a path with spaces and Unicode.'
         } finally {
             if (-not $app.HasExited) {
                 [void]$app.CloseMainWindow()
                 if (-not $app.WaitForExit(7000)) { Stop-Process -Id $app.Id -Force }
             }
         }
-        foreach ($directory in @('Sessions', 'Config')) {
-            $path = Join-Path $layout $directory
-            Remove-Item -LiteralPath $path -Recurse -Force
-            New-Item -ItemType Directory -Path $path | Out-Null
-        }
     }
-    Add-Type -AssemblyName System.IO.Compression.FileSystem
-    [System.IO.Compression.ZipFile]::CreateFromDirectory($layout, $outputPath, [System.IO.Compression.CompressionLevel]::Optimal, $true)
+
 } finally {
-    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force }
+    if (Test-Path -LiteralPath $root) { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 }
