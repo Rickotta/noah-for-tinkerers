@@ -242,7 +242,20 @@ export async function getSessionSummary(sessionId: string): Promise<string> {
   return await invoke<string>("get_session_summary", { sessionId });
 }
 
-export type LlmProvider = "anthropic" | "openai";
+export type LlmProvider = "anthropic" | "openai" | "deepseek";
+
+export type LlmModelPreferences = {
+  model: string | null;
+  reasoning: boolean;
+};
+
+export function getLlmModel(provider: LlmProvider): Promise<LlmModelPreferences> {
+  return invoke<LlmModelPreferences>("get_llm_model", { provider });
+}
+
+export function setLlmModel(provider: LlmProvider, preferences: LlmModelPreferences): Promise<void> {
+  return invoke<void>("set_llm_model", { provider, preferences });
+}
 
 export async function getLlmProvider(): Promise<LlmProvider> {
   return invoke<LlmProvider>("get_llm_provider");
@@ -260,8 +273,8 @@ export async function setApiKey(apiKey: string): Promise<void> {
   await invoke<void>("set_api_key", { apiKey });
 }
 
-export async function getAuthMode(): Promise<"api_key" | "openai_api_key"> {
-  return await invoke<"api_key" | "openai_api_key">("get_auth_mode");
+export async function getAuthMode(): Promise<"api_key" | "openai_api_key" | "deepseek_api_key"> {
+  return await invoke<"api_key" | "openai_api_key" | "deepseek_api_key">("get_auth_mode");
 }
 
 export async function clearAuth(): Promise<void> {

@@ -1,7 +1,7 @@
 use serde::Serialize;
 use tauri::State;
 
-use crate::agent::llm_client::{AuthMode, Provider};
+use crate::agent::llm_client::{AuthMode, ModelPreferences, Provider};
 use crate::safety::journal;
 use crate::AppState;
 
@@ -15,11 +15,42 @@ pub async fn set_llm_provider(state: State<'_, AppState>, provider: Provider) ->
     let mut orch = state.orchestrator.lock().await;
     if orch.provider() != provider {
         let conn = state.db.lock().await;
+        let preferences = crate::load_model_preferences(&conn, provider).map_err(|e| e.to_string())?;
         journal::set_setting(&conn, "llm_provider", provider.setting_value())
             .map_err(|e| format!("Failed to save provider: {e}"))?;
-        orch.set_auth(crate::load_provider_auth(provider, &state.app_dir, &state.openai_api_key));
+        orch.set_auth(crate::load_provider_auth(provider, &state.app_dir, &state.provider_keys));
+        orch.set_model_preferences(preferences);
     }
     Ok(orch.has_api_key())
+}
+
+#[tauri::command]
+pub async fn get_llm_model(
+    state: State<'_, AppState>,
+    provider: Provider,
+) -> Result<ModelPreferences, String> {
+    let conn = state.db.lock().await;
+    crate::load_model_preferences(&conn, provider).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn set_llm_model(
+    state: State<'_, AppState>,
+    provider: Provider,
+    preferences: ModelPreferences,
+) -> Result<(), String> {
+    if !preferences.valid_for(provider) {
+        return Err("Invalid model or reasoning setting for this provider.".into());
+    }
+    let mut orch = state.orchestrator.lock().await;
+    let conn = state.db.lock().await;
+    let value = serde_json::to_string(&preferences).map_err(|e| e.to_string())?;
+    journal::set_setting(&conn, &crate::model_setting(provider), &value)
+        .map_err(|e| format!("Failed to save model: {e}"))?;
+    if orch.provider() == provider {
+        orch.set_model_preferences(preferences);
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -32,9 +63,10 @@ pub async fn has_api_key(state: State<'_, AppState>) -> Result<bool, String> {
 pub async fn set_api_key(state: State<'_, AppState>, api_key: String) -> Result<(), String> {
     let mut orch = state.orchestrator.lock().await;
     if orch.provider() != Provider::Anthropic
-        || (!state.openai_api_key.is_empty() && api_key.trim() == state.openai_api_key)
+        || [&state.provider_keys.openai, &state.provider_keys.deepseek]
+            .iter().any(|key| !key.is_empty() && api_key.trim() == key.as_str())
     {
-        return Err("Configure OpenAI credentials with OPENAI_API_KEY.".into());
+        return Err("Configure OpenAI and DeepSeek keys in the launch environment.".into());
     }
     crate::save_api_key(&state.app_dir, &api_key)?;
     orch.set_api_key(api_key);
@@ -51,8 +83,10 @@ pub async fn get_auth_mode(state: State<'_, AppState>) -> Result<String, String>
 #[tauri::command]
 pub async fn clear_auth(state: State<'_, AppState>) -> Result<(), String> {
     let mut orch = state.orchestrator.lock().await;
-    if orch.provider() == Provider::OpenAi {
-        return Err("Remove OPENAI_API_KEY from the launch environment and restart Noah.".into());
+    match orch.provider() {
+        Provider::OpenAi => return Err("Remove OPENAI_API_KEY from the launch environment and restart Noah.".into()),
+        Provider::DeepSeek => return Err("Remove DEEPSEEK_API_KEY from the launch environment and restart Noah.".into()),
+        Provider::Anthropic => {}
     }
     crate::clear_auth_files(&state.app_dir);
     orch.set_auth(AuthMode::ApiKey(String::new()));

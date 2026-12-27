@@ -106,9 +106,16 @@ export function SettingsPanel() {
 // TODO(byok-ux): let users set the API key from Settings with good
 // ergonomics, not by hand-editing api_key.txt. This is the minimal
 // in-app entry point — paste a key, save, done.
+const MODELS: Record<commands.LlmProvider, string[]> = {
+  anthropic: ["claude-sonnet-4-20250514", "claude-haiku-4-5-20251001"],
+  openai: ["gpt-5.4", "gpt-5.4-mini"],
+  deepseek: ["deepseek-flash"],
+};
+
 function ApiKeySection({ t }: { t: Tt }) {
   const [hasKey, setHasKey] = useState<boolean | null>(null);
   const [provider, setProvider] = useState<commands.LlmProvider | null>(null);
+  const [model, setModel] = useState<commands.LlmModelPreferences | null>(null);
   const [value, setValue] = useState("");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -121,6 +128,29 @@ function ApiKeySection({ t }: { t: Tt }) {
     commands.hasApiKey().then(setHasKey).catch(() => setHasKey(false));
   }, [t]);
 
+  useEffect(() => {
+    if (!provider) return;
+    let active = true;
+    commands.getLlmModel(provider)
+      .then((preferences) => { if (active) setModel(preferences); })
+      .catch(() => { if (active) setError(t("settings.modelLoadError")); });
+    return () => { active = false; };
+  }, [provider, t]);
+
+  async function changeModel(preferences: commands.LlmModelPreferences) {
+    if (!provider || saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      await commands.setLlmModel(provider, preferences);
+      setModel(preferences);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  }
+
   async function changeProvider(next: commands.LlmProvider) {
     setSaving(true);
     setError(null);
@@ -128,6 +158,7 @@ function ApiKeySection({ t }: { t: Tt }) {
     setSaved(false);
     try {
       const configured = await commands.setLlmProvider(next);
+      setModel(null);
       setProvider(next);
       setHasKey(configured);
     } catch (err) {
@@ -175,6 +206,36 @@ function ApiKeySection({ t }: { t: Tt }) {
           </span>
         </div>
         <ProviderSelect provider={provider} disabled={saving} onChange={changeProvider} />
+        {provider && model && (
+          <>
+            <label className="block mb-3 text-caption text-text-muted">
+              {t("settings.model")}
+              <select
+                className="block w-full mt-1 px-4 py-2 rounded-input bg-bg-input border border-border-primary text-text-primary"
+                value={model.model ?? ""}
+                disabled={saving}
+                onChange={(event) => void changeModel({ ...model, model: event.target.value || null })}
+              >
+                <option value="">{t(provider === "deepseek" ? "settings.deepSeekDefaultModel" : "settings.defaultModel")}</option>
+                {MODELS[provider].map((id) => <option key={id} value={id}>{id}</option>)}
+              </select>
+            </label>
+            {provider === "deepseek" && (
+              <label className="flex items-center gap-2 mb-3 text-caption text-text-muted">
+                <input
+                  type="checkbox"
+                  checked={model.reasoning}
+                  disabled={saving}
+                  onChange={(event) => void changeModel({ ...model, reasoning: event.target.checked })}
+                />
+                {t("settings.deepSeekReasoning")}
+              </label>
+            )}
+          </>
+        )}
+        {provider === "deepseek" && (
+          <p className="text-caption text-text-muted leading-relaxed">{t("settings.deepSeekKeyDesc")}</p>
+        )}
         {provider === "openai" && (
           <p className="text-caption text-text-muted leading-relaxed">{t("settings.openAiKeyDesc")}</p>
         )}

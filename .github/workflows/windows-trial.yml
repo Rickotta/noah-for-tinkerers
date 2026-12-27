@@ -1,4 +1,4 @@
-name: Windows OpenAI trial
+name: Windows provider trial
 
 on:
   push:
@@ -41,9 +41,9 @@ jobs:
         run: |
           $bundle = Get-ChildItem target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter '*-setup.exe'
           if (@($bundle).Count -ne 1) { throw 'Expected exactly one NSIS setup executable.' }
-          $installer = 'Noah-OpenAI-Trial-Windows-x64-setup.exe'
+          $installer = 'Noah-Trial-Windows-x64-setup.exe'
           Copy-Item $bundle.FullName $installer
           $checksum = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
           "$checksum  $installer" | Set-Content -Encoding ascii SHA256SUMS.txt
           $tag = "windows-trial-$($env:GITHUB_SHA.Substring(0, 12))"
-          gh release create $tag $installer SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'Noah OpenAI Trial for Windows x64' --notes-file docs/WINDOWS-TRIAL.md
+          gh release create $tag $installer SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'Noah Windows x64 Trial with DeepSeek' --notes-file docs/WINDOWS-TRIAL.md

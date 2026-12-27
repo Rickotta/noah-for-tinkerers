@@ -95,7 +95,9 @@ export function ApiKeyOnboarding({ onComplete }: ApiKeyOnboardingProps) {
               </span>
               <h1 className="text-title font-bold text-text-primary">{t("onboarding.key.providerTitle")}</h1>
               <p className="text-body text-text-muted mt-2 leading-relaxed">
-                {t(provider === "openai" ? "settings.openAiKeyDesc" : "onboarding.key.subtitle")}
+                {t(provider === "deepseek"
+                  ? "settings.deepSeekKeyDesc"
+                  : provider === "openai" ? "settings.openAiKeyDesc" : "onboarding.key.subtitle")}
               </p>
             </div>
 

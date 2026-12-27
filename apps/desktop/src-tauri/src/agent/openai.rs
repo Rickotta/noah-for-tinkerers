@@ -1,3 +1,4 @@
+use super::{contains_key, schema_matches};
 use super::{ApiRequest, ContentBlock, MessageContent, Response, ResponseBlock, Usage};
 use anyhow::{ensure, Context, Result};
 use serde::Deserialize;
@@ -7,12 +8,20 @@ use std::collections::HashSet;
 const MAIN_MODEL: &str = "gpt-5.4";
 const AUX_MODEL: &str = "gpt-5.4-mini";
 
-pub(super) fn request_body(body: &ApiRequest, main: bool, key: &str) -> Result<Value> {
+pub(super) fn request_body(
+    body: &ApiRequest,
+    main: bool,
+    model_override: Option<&str>,
+    key: &str,
+) -> Result<Value> {
     let (model_var, default_model) = if main {
         ("NOAH_OPENAI_MODEL", MAIN_MODEL)
     } else {
         ("NOAH_OPENAI_AUX_MODEL", AUX_MODEL)
     };
+    if let Some(model) = model_override {
+        return encode_request(body, model, key);
+    }
     let model = std::env::var(model_var)
         .ok()
         .filter(|model| !model.trim().is_empty())
@@ -143,17 +152,6 @@ fn redact(text: &str, key: &str) -> String {
     text.replace(key, "[REDACTED]")
 }
 
-fn contains_key(value: &Value, key: &str) -> bool {
-    match value {
-        Value::String(text) => text.contains(key),
-        Value::Array(values) => values.iter().any(|value| contains_key(value, key)),
-        Value::Object(fields) => fields
-            .iter()
-            .any(|(name, value)| name.contains(key) || contains_key(value, key)),
-        _ => false,
-    }
-}
-
 #[derive(Deserialize)]
 struct OpenAiResponse {
     id: String,
@@ -259,6 +257,7 @@ pub(super) fn parse_response(payload: Value, body: &ApiRequest, key: &str) -> Re
     }
     ensure!(!content.is_empty(), "OpenAI returned no output");
     Ok(Response {
+        reasoning: None,
         id: response.id,
         model: response.model,
         response_type: "message".into(),
@@ -267,63 +266,6 @@ pub(super) fn parse_response(payload: Value, body: &ApiRequest, key: &str) -> Re
         stop_reason: Some(if has_tools { "tool_use" } else { "end_turn" }.into()),
         usage: response.usage.context("Missing OpenAI token usage")?,
     })
-}
-
-// Validate the schema constraints used in Noah's tool definitions. Domain and
-// safety checks still run in the orchestrator and tools.
-fn schema_matches(value: &Value, schema: &Value) -> bool {
-    let type_matches = match schema["type"].as_str() {
-        Some("object") => value.is_object(),
-        Some("array") => value.is_array(),
-        Some("string") => value.is_string(),
-        Some("integer") => value.is_i64() || value.is_u64(),
-        Some("number") => value.is_number(),
-        Some("boolean") => value.is_boolean(),
-        None => true,
-        Some(_) => false,
-    };
-    if !type_matches
-        || schema["enum"]
-            .as_array()
-            .is_some_and(|options| !options.contains(value))
-    {
-        return false;
-    }
-    if let Some(fields) = value.as_object() {
-        if schema["required"].as_array().is_some_and(|required| {
-            required
-                .iter()
-                .any(|name| !name.as_str().is_some_and(|name| fields.contains_key(name)))
-        }) {
-            return false;
-        }
-        return fields
-            .iter()
-            .all(|(name, value)| match schema["properties"].get(name) {
-                Some(property) => schema_matches(value, property),
-                None => schema["additionalProperties"] != false,
-            });
-    }
-    if let Some(items) = value.as_array() {
-        return length_matches(items.len(), schema, "minItems", "maxItems")
-            && (schema["items"].is_null()
-                || items
-                    .iter()
-                    .all(|item| schema_matches(item, &schema["items"])));
-    }
-    if let Some(text) = value.as_str() {
-        return length_matches(text.chars().count(), schema, "minLength", "maxLength");
-    }
-    if let Some(number) = value.as_f64() {
-        return schema["minimum"].as_f64().is_none_or(|min| number >= min)
-            && schema["maximum"].as_f64().is_none_or(|max| number <= max);
-    }
-    true
-}
-
-fn length_matches(len: usize, schema: &Value, min: &str, max: &str) -> bool {
-    schema[min].as_u64().is_none_or(|bound| len as u64 >= bound)
-        && schema[max].as_u64().is_none_or(|bound| len as u64 <= bound)
 }
 
 pub(super) fn api_error(status: reqwest::StatusCode) -> String {
@@ -379,6 +321,7 @@ mod tests {
             max_tokens: 4096,
             system: system_text("Use local tools."),
             messages: vec![Message {
+                reasoning: None,
                 role: "user".into(),
                 content: MessageContent::Text("Check the disk.".into()),
             }],
@@ -403,6 +346,7 @@ mod tests {
         assert_eq!(response.usage.input_tokens, 42);
         assert_eq!(response.usage.output_tokens, 17);
         body.messages.push(Message {
+            reasoning: None,
             role: "assistant".into(),
             content: MessageContent::Blocks(
                 response
@@ -418,6 +362,7 @@ mod tests {
             ),
         });
         body.messages.push(Message {
+            reasoning: None,
             role: "user".into(),
             content: MessageContent::Blocks(vec![
                 ContentBlock::ToolResult {

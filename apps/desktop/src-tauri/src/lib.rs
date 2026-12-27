@@ -21,14 +21,14 @@ use tauri::menu::{MenuBuilder, PredefinedMenuItem, SubmenuBuilder};
 use tauri::Manager;
 use tokio::sync::{oneshot, Mutex};
 
-use agent::llm_client::{AuthMode, LlmClient, Provider};
+use agent::llm_client::{AuthMode, LlmClient, ModelPreferences, Provider};
 use agent::orchestrator::{Orchestrator, PendingApprovals};
 use agent::tool_router::ToolRouter;
 use safety::journal;
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
-    openai_api_key: String,
+    provider_keys: ProviderKeys,
     pub orchestrator: Mutex<Orchestrator>,
     pub pending_approvals: PendingApprovals,
     pub db: Arc<Mutex<rusqlite::Connection>>,
@@ -44,6 +44,16 @@ pub struct AppState {
     pub scanner_pause: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
     /// Playbook registry — shared with ActivatePlaybookTool and reloaded after fleet checkin.
     pub playbook_registry: Arc<RwLock<playbooks::PlaybookRegistry>>,
+}
+
+#[derive(Clone, Default)]
+struct ProviderKeys {
+    openai: String,
+    deepseek: String,
+}
+
+fn launch_key(name: &str) -> String {
+    std::env::var(name).unwrap_or_default().trim().to_string()
 }
 
 /// Load auth — pure BYOK.
@@ -78,6 +88,7 @@ fn initialize_provider(
     let provider = match journal::get_setting(db, "llm_provider")?.as_deref() {
         Some("anthropic") => return Ok(Provider::Anthropic),
         Some("openai") => return Ok(Provider::OpenAi),
+        Some("deepseek") => return Ok(Provider::DeepSeek),
         _ if legacy_install => Provider::Anthropic,
         _ => Provider::default(),
     };
@@ -88,11 +99,26 @@ fn initialize_provider(
     Ok(provider)
 }
 
-fn load_provider_auth(provider: Provider, app_dir: &std::path::Path, openai_key: &str) -> AuthMode {
+fn load_provider_auth(provider: Provider, app_dir: &std::path::Path, keys: &ProviderKeys) -> AuthMode {
     match provider {
         Provider::Anthropic => load_anthropic_auth(app_dir),
-        Provider::OpenAi => AuthMode::OpenAi(openai_key.to_string()),
+        Provider::OpenAi => AuthMode::OpenAi(keys.openai.clone()),
+        Provider::DeepSeek => AuthMode::DeepSeek(keys.deepseek.clone()),
     }
+}
+
+fn model_setting(provider: Provider) -> String {
+    format!("llm_model_{}", provider.setting_value())
+}
+
+fn load_model_preferences(
+    db: &rusqlite::Connection,
+    provider: Provider,
+) -> anyhow::Result<ModelPreferences> {
+    Ok(journal::get_setting(db, &model_setting(provider))?
+        .and_then(|value| serde_json::from_str::<ModelPreferences>(&value).ok())
+        .filter(|preferences| preferences.valid_for(provider))
+        .unwrap_or_default())
 }
 
 /// Save API key to config file.
@@ -183,14 +209,17 @@ fn copy_dir_recursive(src: &std::path::Path, dst: &std::path::Path) -> std::io::
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let openai_api_key = std::env::var("OPENAI_API_KEY")
-        .unwrap_or_default()
-        .trim()
-        .to_string();
+    let provider_keys = ProviderKeys {
+        openai: launch_key("OPENAI_API_KEY"),
+        deepseek: launch_key("DEEPSEEK_API_KEY"),
+    };
     // At desktop startup, before Tauri starts threads or launches child
     // processes, remove the credential from the environment they inherit.
     #[cfg(not(mobile))]
-    std::env::remove_var("OPENAI_API_KEY");
+    {
+        std::env::remove_var("OPENAI_API_KEY");
+        std::env::remove_var("DEEPSEEK_API_KEY");
+    }
 
     // Disable GPU acceleration for WebKit2GTK on Linux to fix GBM/EGL errors
     // This is needed on Fedora 43 and other Linux systems with certain GPU drivers
@@ -299,6 +328,7 @@ pub fn run() {
             };
 
             let provider = initialize_provider(&db, legacy_install)?;
+            let preferences = load_model_preferences(&db, provider)?;
 
             // Wrap DB in Arc<Mutex<>> early so tools can share it.
             let db_arc = Arc::new(Mutex::new(db));
@@ -341,8 +371,9 @@ pub fn run() {
             let playbook_registry = Arc::new(RwLock::new(playbook_registry));
             router.register(Box::new(playbooks::ActivatePlaybookTool::new(playbook_registry.clone())));
 
-            let auth = load_provider_auth(provider, &app_dir, &openai_api_key);
-            let llm = LlmClient::with_auth(auth);
+            let auth = load_provider_auth(provider, &app_dir, &provider_keys);
+            let mut llm = LlmClient::with_auth(auth);
+            llm.set_model_preferences(preferences);
 
             let pending_approvals: PendingApprovals =
                 Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<bool>>::new()));
@@ -386,7 +417,7 @@ pub fn run() {
 
             // Manage shared state.
             app.manage(AppState {
-                openai_api_key: openai_api_key.clone(),
+                provider_keys: provider_keys.clone(),
                 orchestrator: Mutex::new(orchestrator),
                 pending_approvals,
                 db: db_arc.clone(),
@@ -440,6 +471,8 @@ pub fn run() {
             commands::safety::undo_change,
             commands::settings::get_llm_provider,
             commands::settings::set_llm_provider,
+            commands::settings::get_llm_model,
+            commands::settings::set_llm_model,
             commands::settings::has_api_key,
             commands::settings::set_api_key,
             commands::settings::get_auth_mode,
@@ -481,7 +514,7 @@ mod tests {
         let db_path = db_path.to_str().unwrap();
         let db = journal::init_db(db_path).unwrap();
         let provider = initialize_provider(&db, false).unwrap();
-        let client = LlmClient::with_auth(load_provider_auth(provider, tmp.path(), "only-openai"));
+        let client = LlmClient::with_auth(load_provider_auth(provider, tmp.path(), &ProviderKeys { openai: "only-openai".into(), ..Default::default() }));
         assert!(matches!(client.provider(), Provider::OpenAi));
         assert!(client.has_auth());
         assert!(!tmp.path().join("api_key.txt").exists());
@@ -506,22 +539,40 @@ mod tests {
         let db_path = tmp.path().join("journal.db");
         let db_path = db_path.to_str().unwrap();
         let db = journal::init_db(db_path).unwrap();
+        let keys = ProviderKeys { openai: "openai-test".into(), deepseek: "deepseek-test".into() };
         fs::write(tmp.path().join("api_key.txt"), " sk-ant-test ").unwrap();
         assert!(matches!(
-            load_provider_auth(initialize_provider(&db, true).unwrap(), tmp.path(), "openai-test"),
+            load_provider_auth(initialize_provider(&db, true).unwrap(), tmp.path(), &keys),
             AuthMode::ApiKey(key) if key == "sk-ant-test"
         ));
         journal::set_setting(&db, "llm_provider", "openai").unwrap();
         drop(db);
         let reopened = journal::init_db(db_path).unwrap();
         assert!(matches!(
-            load_provider_auth(initialize_provider(&reopened, true).unwrap(), tmp.path(), "openai-test"),
+            load_provider_auth(initialize_provider(&reopened, true).unwrap(), tmp.path(), &keys),
             AuthMode::OpenAi(key) if key == "openai-test"
         ));
         assert!(!LlmClient::with_auth(load_provider_auth(
-            initialize_provider(&reopened, true).unwrap(), tmp.path(), ""
+            initialize_provider(&reopened, true).unwrap(), tmp.path(), &ProviderKeys::default()
         )).has_auth());
         assert_eq!(fs::read_to_string(tmp.path().join("api_key.txt")).unwrap(), " sk-ant-test ");
+    }
+
+    #[test]
+    fn deepseek_selection_and_model_preferences_are_provider_specific() {
+        let tmp = tempfile::tempdir().unwrap();
+        let db = journal::init_db(":memory:").unwrap();
+        journal::set_setting(&db, "llm_provider", "deepseek").unwrap();
+        let provider = initialize_provider(&db, true).unwrap();
+        let keys = ProviderKeys { deepseek: "deepseek-test".into(), openai: "different-key".into() };
+        assert!(matches!(load_provider_auth(provider, tmp.path(), &keys),
+            AuthMode::DeepSeek(key) if key == "deepseek-test"));
+        let preferences = ModelPreferences { model: Some("deepseek-flash".into()), reasoning: true };
+        assert!(preferences.valid_for(provider));
+        assert!(!preferences.valid_for(Provider::OpenAi));
+        journal::set_setting(&db, &model_setting(provider), &serde_json::to_string(&preferences).unwrap()).unwrap();
+        assert!(load_model_preferences(&db, provider).unwrap().reasoning);
+        assert!(load_model_preferences(&db, Provider::OpenAi).unwrap().model.is_none());
     }
 
     #[test]

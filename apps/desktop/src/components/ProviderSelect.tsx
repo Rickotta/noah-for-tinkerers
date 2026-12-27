@@ -23,6 +23,7 @@ export function ProviderSelect({
         {provider === null && <option value="">{t("settings.providerLoading")}</option>}
         <option value="anthropic">Anthropic (Claude)</option>
         <option value="openai">OpenAI</option>
+        <option value="deepseek">DeepSeek</option>
       </select>
     </label>
   );

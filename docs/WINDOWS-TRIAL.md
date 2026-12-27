@@ -1,10 +1,10 @@
-# Noah OpenAI Trial for Windows x64
+# Noah Trial for Windows x64
 
-Download the installer and `SHA256SUMS.txt` from the [Windows trial prerelease](https://github.com/Rickotta/noah-for-tinkerers/releases/tag/windows-trial-e035a912ee66).
+Download the installer and `SHA256SUMS.txt` from the [GitHub releases in the fork](https://github.com/Rickotta/noah-for-tinkerers/releases).
 Run this command in the download directory and compare the hash with the entry for the installer:
 
 ```powershell
-Get-FileHash -Algorithm SHA256 .\Noah-OpenAI-Trial-Windows-x64-setup.exe
+Get-FileHash -Algorithm SHA256 .\Noah-Trial-Windows-x64-setup.exe
 ```
 
 Install on a disposable Windows x64 VM. The installer is unsigned and Windows
@@ -42,29 +42,47 @@ environment variables, files, screenshots and issue reports. Revoke the
 trial key after testing. Choose **OpenAI** in Settings if the VM already
 has a saved provider choice.
 
+## Use DeepSeek Flash
+
+In the launcher above, replace both instances of `OPENAI_API_KEY` with
+`DEEPSEEK_API_KEY` and enter a DeepSeek API key at the masked prompt. In Noah,
+choose **DeepSeek** in Settings and select **DeepSeek Flash**. The Windows app
+keeps the existing trial install name and location. The key stays in memory
+for that launch. OpenAI and Claude retain their own credential settings.
+
+DeepSeek uses the official [Chat Completions API](https://api-docs.deepseek.com/api/create-chat-completion)
+with the [`deepseek-flash` alias for V4.1 Flash](https://api-docs.deepseek.com/quick_start/pricing).
+Reasoning is off by default. If enabled in Settings, conversations use
+[low reasoning effort](https://api-docs.deepseek.com/guides/thinking_mode)
+and replay the opaque continuation required for tool calls from session memory.
+The continuation is kept out of the journal and debug output. Routine
+diagnostics, triage, titles and summaries use the same Flash model with
+thinking off and the existing per-request output caps. The selected provider
+does not change automatically.
+
+Noah keeps the request prefix stable for DeepSeek's
+[automatic context caching](https://api-docs.deepseek.com/guides/kv_cache)
+and records reported cache-hit and reasoning token counts alongside total
+input and output usage in conversation traces. Request caps, bounded history compression and
+limited retries also apply in DeepSeek mode.
+
 ## Manual acceptance
 
-With explicit authorization for live API use, start with a read-only
+With explicit authorization for live use of the selected provider, start with a read-only
 diagnostic on the disposable VM. Verify that the diagnostic result is
 visible and that session history is recorded. Then separately verify an
 approved reversible change and a denied change. Confirm the denied change
 did not run. Live calls may incur charges.
 
-## Verification for this build
+## Verification
 
-- Frontend on Linux: TypeScript check, production Vite build and all 75 tests passed.
-- [GitHub Windows runner](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52016513302):
-  TypeScript check, frontend tests, the native Windows x64 MSVC release build
-  and unsigned NSIS packaging passed. The installer was published from
-  commit `e035a91`.
-- After downloading the published installer, we matched its SHA-256 checksum
-  to `SHA256SUMS.txt`, inspected the NSIS payload to confirm the x64
-  executable and playbooks, and confirmed the installer has no
-  Authenticode signature.
-- Rust workspace on Linux: the complete run hit two pre-existing playbook failures,
-  `test_builtin_playbooks_not_stale` and `test_reload_picks_up_new_playbooks`.
-  Both reproduced on the branch's original revision. The remaining 313 tests
-  passed when those two tests were filtered out.
-- OpenAI transport tests used local HTTP mocks, including the test that denies
-  a proposed tool action. Live OpenAI calls and the interactive Windows VM
-  acceptance checks were outside this build verification.
+- On Linux, TypeScript, the production Vite build and all 75 frontend tests passed.
+- The full Rust workspace run hit the two previously reproduced playbook
+  failures, `test_builtin_playbooks_not_stale` and `test_reload_picks_up_new_playbooks`.
+  The other 320 tests passed when those cases were filtered out.
+- Local HTTP mocks covered all six DeepSeek entry points, thinking on and off,
+  replay of multiple tool calls and results, replay across turns, malformed
+  calls, authentication errors and a denied action through the real approval
+  gate. OpenAI and Anthropic regression tests also ran.
+- The interactive Windows VM acceptance checks require a separate run and
+  authorization for any live API usage.

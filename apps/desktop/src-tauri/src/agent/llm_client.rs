@@ -65,6 +65,7 @@ pub enum Provider {
     Anthropic,
     #[default]
     OpenAi,
+    DeepSeek,
 }
 
 impl Provider {
@@ -72,6 +73,7 @@ impl Provider {
         match self {
             Self::Anthropic => "anthropic",
             Self::OpenAi => "openai",
+            Self::DeepSeek => "deepseek",
         }
     }
 }
@@ -80,8 +82,44 @@ impl Provider {
 pub enum AuthMode {
     ApiKey(String),
     OpenAi(String),
+    DeepSeek(String),
 }
 
+#[derive(Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ModelPreferences {
+    pub model: Option<String>,
+    pub reasoning: bool,
+}
+
+impl ModelPreferences {
+    pub fn valid_for(&self, provider: Provider) -> bool {
+        let models: &[&str] = match provider {
+            Provider::Anthropic => &[MODEL, TITLE_MODEL],
+            Provider::OpenAi => &["gpt-5.4", "gpt-5.4-mini"],
+            Provider::DeepSeek => &[deepseek::FLASH_MODEL],
+        };
+        (provider == Provider::DeepSeek || !self.reasoning)
+            && self
+                .model
+                .as_deref()
+                .is_none_or(|model| models.contains(&model))
+    }
+}
+
+/// DeepSeek requires this opaque field on tool-enabled follow-up requests.
+/// Keep it in memory only and omit it from debug output.
+#[derive(Clone)]
+pub struct DeepSeekReasoning(pub(crate) String);
+
+impl std::fmt::Debug for DeepSeekReasoning {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("[DeepSeek reasoning omitted]")
+    }
+}
+
+#[path = "deepseek.rs"]
+mod deepseek;
 #[path = "openai.rs"]
 mod openai;
 
@@ -91,6 +129,8 @@ mod openai;
 pub struct Message {
     pub role: String,
     pub content: MessageContent,
+    #[serde(skip)]
+    pub reasoning: Option<DeepSeekReasoning>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -139,6 +179,8 @@ pub struct Response {
     pub model: String,
     pub stop_reason: Option<String>,
     pub usage: Usage,
+    #[serde(skip)]
+    pub reasoning: Option<DeepSeekReasoning>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -158,6 +200,10 @@ pub enum ResponseBlock {
 pub struct Usage {
     pub input_tokens: u32,
     pub output_tokens: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_input_tokens: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_tokens: Option<u32>,
 }
 
 // ── API request body ───────────────────────────────────────────────────
@@ -186,12 +232,81 @@ fn system_text(s: &str) -> Vec<crate::agent::prompts::SystemBlock> {
 #[derive(Clone)]
 pub struct LlmClient {
     auth: AuthMode,
+    preferences: ModelPreferences,
     client: reqwest::Client,
-    openai_client: Option<reqwest::Client>,
+    direct_client: Option<reqwest::Client>,
     /// Test-only base-URL override (e.g. an unreachable address to force
     /// request failures). Never set in production paths.
     #[cfg(test)]
     api_url_override: Option<String>,
+}
+
+fn contains_key(value: &Value, key: &str) -> bool {
+    match value {
+        Value::String(text) => text.contains(key),
+        Value::Array(values) => values.iter().any(|value| contains_key(value, key)),
+        Value::Object(fields) => fields
+            .iter()
+            .any(|(name, value)| name.contains(key) || contains_key(value, key)),
+        _ => false,
+    }
+}
+
+// Validate the schema constraints used in Noah's tool definitions. Domain and
+// safety checks still run in the orchestrator and tools.
+fn schema_matches(value: &Value, schema: &Value) -> bool {
+    let type_matches = match schema["type"].as_str() {
+        Some("object") => value.is_object(),
+        Some("array") => value.is_array(),
+        Some("string") => value.is_string(),
+        Some("integer") => value.is_i64() || value.is_u64(),
+        Some("number") => value.is_number(),
+        Some("boolean") => value.is_boolean(),
+        None => true,
+        Some(_) => false,
+    };
+    if !type_matches
+        || schema["enum"]
+            .as_array()
+            .is_some_and(|options| !options.contains(value))
+    {
+        return false;
+    }
+    if let Some(fields) = value.as_object() {
+        if schema["required"].as_array().is_some_and(|required| {
+            required
+                .iter()
+                .any(|name| !name.as_str().is_some_and(|name| fields.contains_key(name)))
+        }) {
+            return false;
+        }
+        return fields
+            .iter()
+            .all(|(name, value)| match schema["properties"].get(name) {
+                Some(property) => schema_matches(value, property),
+                None => schema["additionalProperties"] != false,
+            });
+    }
+    if let Some(items) = value.as_array() {
+        return length_matches(items.len(), schema, "minItems", "maxItems")
+            && (schema["items"].is_null()
+                || items
+                    .iter()
+                    .all(|item| schema_matches(item, &schema["items"])));
+    }
+    if let Some(text) = value.as_str() {
+        return length_matches(text.chars().count(), schema, "minLength", "maxLength");
+    }
+    if let Some(number) = value.as_f64() {
+        return schema["minimum"].as_f64().is_none_or(|min| number >= min)
+            && schema["maximum"].as_f64().is_none_or(|max| number <= max);
+    }
+    true
+}
+
+fn length_matches(len: usize, schema: &Value, min: &str, max: &str) -> bool {
+    schema[min].as_u64().is_none_or(|bound| len as u64 >= bound)
+        && schema[max].as_u64().is_none_or(|bound| len as u64 <= bound)
 }
 
 /// Strip markdown code fences (```json ... ```) from an LLM response.
@@ -256,6 +371,7 @@ pub fn is_context_limit_error(status: reqwest::StatusCode, body: &str) -> bool {
         "too many tokens",
         "input is too long",
         "maximum context length",
+        "context length",
     ]
     .iter()
     .any(|needle| body.contains(needle))
@@ -278,7 +394,7 @@ impl LlmClient {
             .timeout(std::time::Duration::from_secs(request_timeout_secs()))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new());
-        let openai_client = reqwest::Client::builder()
+        let direct_client = reqwest::Client::builder()
             .user_agent(&ua)
             .timeout(std::time::Duration::from_secs(request_timeout_secs()))
             .redirect(reqwest::redirect::Policy::none())
@@ -287,7 +403,8 @@ impl LlmClient {
             .ok();
         Self {
             auth,
-            openai_client,
+            preferences: ModelPreferences::default(),
+            direct_client,
             client,
             #[cfg(test)]
             api_url_override: None,
@@ -316,6 +433,10 @@ impl LlmClient {
         self.auth = auth;
     }
 
+    pub fn set_model_preferences(&mut self, preferences: ModelPreferences) {
+        self.preferences = preferences;
+    }
+
     pub fn has_api_key(&self) -> bool {
         self.has_auth()
     }
@@ -323,7 +444,7 @@ impl LlmClient {
     pub fn has_auth(&self) -> bool {
         match &self.auth {
             AuthMode::ApiKey(key) => !key.is_empty() || env_api_url().is_some(),
-            AuthMode::OpenAi(key) => !key.is_empty(),
+            AuthMode::OpenAi(key) | AuthMode::DeepSeek(key) => !key.is_empty(),
         }
     }
 
@@ -335,6 +456,7 @@ impl LlmClient {
         match &self.auth {
             AuthMode::ApiKey(_) => "api_key",
             AuthMode::OpenAi(_) => "openai_api_key",
+            AuthMode::DeepSeek(_) => "deepseek_api_key",
         }
     }
 
@@ -342,6 +464,7 @@ impl LlmClient {
         match &self.auth {
             AuthMode::ApiKey(_) => Provider::Anthropic,
             AuthMode::OpenAi(_) => Provider::OpenAi,
+            AuthMode::DeepSeek(_) => Provider::DeepSeek,
         }
     }
 
@@ -349,6 +472,7 @@ impl LlmClient {
         match self.provider() {
             Provider::Anthropic => "Claude",
             Provider::OpenAi => "OpenAI",
+            Provider::DeepSeek => "DeepSeek",
         }
     }
 
@@ -364,12 +488,21 @@ impl LlmClient {
         ANTHROPIC_API_URL.to_string()
     }
 
-    fn openai_url(&self) -> String {
+    fn direct_url(&self, provider: Provider) -> String {
         #[cfg(test)]
         if let Some(url) = &self.api_url_override {
-            return format!("{}/v1/responses", url.trim_end_matches('/'));
+            let path = if provider == Provider::DeepSeek {
+                "/chat/completions"
+            } else {
+                "/v1/responses"
+            };
+            return format!("{}{}", url.trim_end_matches('/'), path);
         }
-        "https://api.openai.com/v1/responses".to_string()
+        if provider == Provider::DeepSeek {
+            "https://api.deepseek.com/chat/completions".to_string()
+        } else {
+            "https://api.openai.com/v1/responses".to_string()
+        }
     }
 
     /// Generate a short session title from the first user message using a fast, cheap model.
@@ -379,6 +512,7 @@ impl LlmClient {
             max_tokens: 30,
             system: system_text("Generate a short title (max 6 words) for a computer support session based on the user's message. Output only the title, nothing else. No quotes."),
             messages: vec![Message {
+                reasoning: None,
                 role: "user".to_string(),
                 content: MessageContent::Text(user_message.to_string()),
             }],
@@ -406,6 +540,7 @@ impl LlmClient {
             max_tokens: 200,
             system: system_text("Summarize this IT support session in 2-3 short bullet points. Focus on: what was the problem, what was done, and the outcome. Be concise. Use plain language."),
             messages: vec![Message {
+                reasoning: None,
                 role: "user".to_string(),
                 content: MessageContent::Text(messages_text.to_string()),
             }],
@@ -459,6 +594,7 @@ impl LlmClient {
             max_tokens: 500,
             system: system_text(&prompt),
             messages: vec![Message {
+                reasoning: None,
                 role: "user".to_string(),
                 content: MessageContent::Text(messages_text.to_string()),
             }],
@@ -503,6 +639,7 @@ impl LlmClient {
             max_tokens: 200,
             system: system_text(&system),
             messages: vec![Message {
+                reasoning: None,
                 role: "user".to_string(),
                 content: MessageContent::Text(tool_output.to_string()),
             }],
@@ -565,6 +702,7 @@ impl LlmClient {
             max_tokens: 300,
             system: system_text(system),
             messages: vec![Message {
+                reasoning: None,
                 role: "user".to_string(),
                 content: MessageContent::Text(user_msg),
             }],
@@ -612,15 +750,42 @@ impl LlmClient {
         self.request(body, true).await
     }
 
-    async fn request(&self, body: ApiRequest, main: bool) -> Result<Response> {
-        let openai_body = match &self.auth {
-            AuthMode::OpenAi(key) => {
-                anyhow::ensure!(!key.is_empty(), "Set OPENAI_API_KEY and restart Noah.");
-                Some(openai::request_body(&body, main, key)?)
+    async fn request(&self, mut body: ApiRequest, main: bool) -> Result<Response> {
+        let provider = self.provider();
+        let model_override = self.preferences.model.as_deref().filter(|_| main);
+        let thinking = main && self.preferences.reasoning;
+        let builder = match &self.auth {
+            AuthMode::ApiKey(key) => {
+                if let Some(model) = model_override {
+                    body.model = model.to_string();
+                }
+                self.client
+                    .post(self.api_url())
+                    .header("anthropic-version", API_VERSION)
+                    .header("x-api-key", key)
+                    .json(&body)
             }
-            AuthMode::ApiKey(_) => None,
+            AuthMode::OpenAi(key) | AuthMode::DeepSeek(key) => {
+                let payload = if provider == Provider::DeepSeek {
+                    anyhow::ensure!(!key.is_empty(), "Set DEEPSEEK_API_KEY and restart Noah.");
+                    deepseek::request_body(&body, self.preferences.model.as_deref(), thinking, key)?
+                } else {
+                    anyhow::ensure!(!key.is_empty(), "Set OPENAI_API_KEY and restart Noah.");
+                    openai::request_body(&body, main, model_override, key)?
+                };
+                self.direct_client
+                    .as_ref()
+                    .context("Could not initialize the provider HTTP client")?
+                    .post(self.direct_url(provider))
+                    .bearer_auth(key)
+                    .json(&payload)
+            }
         };
-        let max_retries = if main { 3u32 } else { 0 };
+        let max_retries = match (provider, main) {
+            (Provider::DeepSeek, true) => 1,
+            (_, true) => 3,
+            _ => 0,
+        };
         let mut last_error: Option<anyhow::Error> = None;
 
         for attempt in 0..=max_retries {
@@ -630,31 +795,23 @@ impl LlmClient {
                 tokio::time::sleep(delay).await;
             }
 
-            let builder = match (&self.auth, &openai_body) {
-                (AuthMode::OpenAi(key), Some(payload)) => self
-                    .openai_client
-                    .as_ref()
-                    .context("Could not initialize the OpenAI HTTP client")?
-                    .post(self.openai_url())
-                    .bearer_auth(key)
-                    .json(payload),
-                (AuthMode::ApiKey(key), _) => self
-                    .client
-                    .post(self.api_url())
-                    .header("anthropic-version", API_VERSION)
-                    .header("x-api-key", key)
-                    .json(&body),
-                _ => anyhow::bail!("OpenAI request body is missing"),
-            };
-            let resp = match builder.send().await {
+            let resp = match builder
+                .try_clone()
+                .context("Could not prepare provider request")?
+                .send()
+                .await
+            {
                 Ok(response) => response,
                 Err(error) => {
-                    let provider = self.provider_name();
+                    let provider_name = self.provider_name();
                     let message = if error.is_timeout() {
-                        format!("{provider} is taking too long to respond. Please try again.")
+                        format!("{provider_name} is taking too long to respond. Please try again.")
                     } else {
-                        format!("Can't reach {provider} — check your internet connection.")
+                        format!("Can't reach {provider_name} — check your internet connection.")
                     };
+                    if provider == Provider::DeepSeek && !error.is_connect() {
+                        anyhow::bail!("{message}");
+                    }
                     last_error = Some(anyhow::anyhow!(message));
                     continue;
                 }
@@ -662,9 +819,19 @@ impl LlmClient {
 
             let status = resp.status();
             if status.is_success() {
-                if let AuthMode::OpenAi(key) = &self.auth {
-                    let payload = resp.json().await.context("Invalid OpenAI response JSON")?;
-                    return openai::parse_response(payload, &body, key);
+                match &self.auth {
+                    AuthMode::OpenAi(key) => {
+                        let payload = resp.json().await.context("Invalid OpenAI response JSON")?;
+                        return openai::parse_response(payload, &body, key);
+                    }
+                    AuthMode::DeepSeek(key) => {
+                        let payload = resp
+                            .json()
+                            .await
+                            .context("Invalid DeepSeek response JSON")?;
+                        return deepseek::parse_response(payload, &body, thinking, key);
+                    }
+                    AuthMode::ApiKey(_) => {}
                 }
                 let response: Response = resp
                     .json()
@@ -678,24 +845,31 @@ impl LlmClient {
                 .await
                 .unwrap_or_else(|_| "unknown error".to_string());
 
-            let is_openai = openai_body.is_some();
-            if (main || is_openai) && is_context_limit_error(status, &error_body) {
-                if is_openai {
-                    anyhow::bail!("Context limit exceeded: OpenAI rejected the input length");
+            if (main || provider != Provider::Anthropic)
+                && is_context_limit_error(status, &error_body)
+            {
+                if provider != Provider::Anthropic {
+                    anyhow::bail!(
+                        "Context limit exceeded: {} rejected the input length",
+                        self.provider_name()
+                    );
                 }
                 anyhow::bail!("Context limit exceeded: {}", error_body);
             }
 
-            let (retryable, friendly) = if is_openai {
-                (
+            let (retryable, friendly) = match provider {
+                Provider::OpenAi => (
                     status.as_u16() == 429 || status.is_server_error(),
                     openai::api_error(status),
-                )
-            } else {
-                (
+                ),
+                Provider::DeepSeek => (
+                    matches!(status.as_u16(), 429 | 503),
+                    deepseek::api_error(status),
+                ),
+                Provider::Anthropic => (
                     matches!(status.as_u16(), 429 | 500 | 502 | 503 | 529),
                     friendly_api_error(status, &error_body),
-                )
+                ),
             };
 
             if !retryable || attempt == max_retries {

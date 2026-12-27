@@ -218,6 +218,10 @@ impl Orchestrator {
         self.llm.set_auth(auth);
     }
 
+    pub fn set_model_preferences(&mut self, preferences: super::llm_client::ModelPreferences) {
+        self.llm.set_model_preferences(preferences);
+    }
+
     pub fn has_api_key(&self) -> bool {
         self.llm.has_auth()
     }
@@ -296,6 +300,7 @@ impl Orchestrator {
         let restored_messages: Vec<Message> = messages
             .iter()
             .map(|record| Message {
+                reasoning: None,
                 role: record.role.clone(),
                 content: MessageContent::Text(record.content.clone()),
             })
@@ -339,6 +344,7 @@ impl Orchestrator {
         {
             let session = self.sessions.get_mut(session_id).unwrap();
             session.messages.push(Message {
+                reasoning: None,
                 role: "user".to_string(),
                 content: MessageContent::Text(user_message.to_string()),
             });
@@ -499,10 +505,7 @@ impl Orchestrator {
                     "text_blocks": text_parts.len(),
                     "tool_calls": tool_uses.len(),
                     "text_preview": text_parts.join("\n").chars().take(500).collect::<String>(),
-                    "usage": {
-                        "input_tokens": response.usage.input_tokens,
-                        "output_tokens": response.usage.output_tokens,
-                    },
+                    "usage": response.usage,
                 }),
             );
 
@@ -527,6 +530,7 @@ impl Orchestrator {
                 let session = self.sessions.get_mut(session_id).unwrap();
                 session.messages.push(Message {
                     role: "assistant".to_string(),
+                    reasoning: response.reasoning,
                     content: MessageContent::Blocks(assistant_blocks),
                 });
             }
@@ -556,6 +560,7 @@ impl Orchestrator {
                         }
                         let session = self.sessions.get_mut(session_id).unwrap();
                         session.messages.push(Message {
+                            reasoning: None,
                             role: "user".to_string(),
                             content: MessageContent::Blocks(blocks),
                         });
@@ -606,6 +611,7 @@ impl Orchestrator {
 
                             let session = self.sessions.get_mut(session_id).unwrap();
                             session.messages.push(Message {
+                                reasoning: None,
                                 role: "user".to_string(),
                                 content: MessageContent::Blocks(vec![ContentBlock::ToolResult {
                                     tool_use_id: tool_use_id.clone(),
@@ -618,6 +624,7 @@ impl Orchestrator {
                         Err(err) => {
                             let session = self.sessions.get_mut(session_id).unwrap();
                             session.messages.push(Message {
+                                reasoning: None,
                                 role: "user".to_string(),
                                 content: MessageContent::Blocks(vec![ContentBlock::ToolResult {
                                     tool_use_id: tool_use_id.clone(),
@@ -806,6 +813,7 @@ impl Orchestrator {
             {
                 let session = self.sessions.get_mut(session_id).unwrap();
                 session.messages.push(Message {
+                    reasoning: None,
                     role: "user".to_string(),
                     content: MessageContent::Blocks(tool_result_blocks),
                 });
@@ -823,6 +831,7 @@ impl Orchestrator {
             .filter(|s| !s.trim().is_empty())
         {
             messages.push(Message {
+                reasoning: None,
                 role: "assistant".to_string(),
                 content: MessageContent::Text(format!(
                     "[Compressed session context]\n{}\n\nKeep this summary in mind, but rely on the most recent verbatim turns when they conflict.",
@@ -1206,6 +1215,7 @@ fn estimate_tokens(text: &str) -> usize {
 fn estimate_message_tokens(message: &Message) -> usize {
     let role_overhead = 8;
     role_overhead + estimate_tokens(&render_message_for_summary(message))
+        + message.reasoning.as_ref().map_or(0, |reasoning| estimate_tokens(&reasoning.0))
 }
 
 fn estimate_messages_tokens(messages: &[Message]) -> usize {
@@ -1322,32 +1332,32 @@ mod tests {
         )
     }
 
+    struct ApprovalTool;
+    #[async_trait::async_trait]
+    impl noah_tools::Tool for ApprovalTool {
+        fn name(&self) -> &str {
+            "test_approval"
+        }
+        fn description(&self) -> &str {
+            "Test approval"
+        }
+        fn input_schema(&self) -> Value {
+            json!({"type":"object","properties":{}})
+        }
+        fn safety_tier(&self) -> SafetyTier {
+            SafetyTier::NeedsApproval
+        }
+        async fn execute(&self, _: &Value) -> Result<noah_tools::ToolResult> {
+            panic!("A denied tool must never execute");
+        }
+    }
+
     #[tokio::test]
     async fn openai_tool_call_still_requires_approval() {
         use wiremock::{
             matchers::{body_string_contains, path},
             Mock, MockServer, ResponseTemplate,
         };
-
-        struct ApprovalTool;
-        #[async_trait::async_trait]
-        impl noah_tools::Tool for ApprovalTool {
-            fn name(&self) -> &str {
-                "test_approval"
-            }
-            fn description(&self) -> &str {
-                "Test approval"
-            }
-            fn input_schema(&self) -> Value {
-                json!({"type":"object","properties":{}})
-            }
-            fn safety_tier(&self) -> SafetyTier {
-                SafetyTier::NeedsApproval
-            }
-            async fn execute(&self, _: &Value) -> Result<noah_tools::ToolResult> {
-                panic!("A denied tool must never execute");
-            }
-        }
 
         let server = MockServer::start().await;
         let response = |output| {
@@ -1374,6 +1384,38 @@ mod tests {
             .mount(&server)
             .await;
         let llm = LlmClient::with_test_auth(AuthMode::OpenAi("test-key".into()), server.uri());
+        assert_tool_is_denied(llm).await;
+    }
+
+    #[tokio::test]
+    async fn deepseek_reasoning_tool_call_still_requires_approval() {
+        use wiremock::{matchers::{body_string_contains, path}, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let response = |reason, message| json!({
+            "id":"completion","model":"deepseek-flash",
+            "choices":[{"finish_reason":reason,"message":message}],
+            "usage":{"prompt_tokens":10,"completion_tokens":5}
+        });
+        Mock::given(path("/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response("tool_calls", json!({
+                "role":"assistant","content":null,"reasoning_content":"opaque continuation",
+                "tool_calls":[{"id":"call_1","type":"function","function":{"name":"test_approval","arguments":"{}"}}]
+            }))))
+            .up_to_n_times(1).expect(1).mount(&server).await;
+        Mock::given(path("/chat/completions"))
+            .and(body_string_contains("Action denied by user."))
+            .and(body_string_contains(r#""reasoning_content":"opaque continuation""#))
+            .and(body_string_contains(r#""tool_call_id":"call_1""#))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response("stop", json!({
+                "role":"assistant","content":"Action stopped.","reasoning_content":"opaque second continuation"
+            }))))
+            .expect(1).mount(&server).await;
+        let mut llm = LlmClient::with_test_auth(AuthMode::DeepSeek("mock-deepseek-key".into()), server.uri());
+        llm.set_model_preferences(crate::agent::llm_client::ModelPreferences { model: None, reasoning: true });
+        assert_tool_is_denied(llm).await;
+    }
+
+    async fn assert_tool_is_denied(llm: LlmClient) {
         let mut orch = test_orchestrator_with_llm(llm);
         orch.router.register(Box::new(ApprovalTool));
         let session = orch.create_session();
@@ -1510,6 +1552,7 @@ mod tests {
         let session = orch.sessions.get_mut(&id).unwrap();
         session.compressed_summary = Some("## Current state\nDNS issue isolated".to_string());
         session.messages.push(Message {
+            reasoning: None,
             role: "user".to_string(),
             content: MessageContent::Text("Newest message".to_string()),
         });
@@ -1529,6 +1572,7 @@ mod tests {
         let large_output = "x".repeat(2_000);
         let transcript = summarized_transcript(
             &[Message {
+                reasoning: None,
                 role: "user".to_string(),
                 content: MessageContent::Blocks(vec![ContentBlock::ToolResult {
                     tool_use_id: "tool-1".to_string(),
@@ -1547,10 +1591,12 @@ mod tests {
     #[test]
     fn test_estimate_messages_tokens_grows_with_content() {
         let short = vec![Message {
+            reasoning: None,
             role: "user".to_string(),
             content: MessageContent::Text("short".to_string()),
         }];
         let long = vec![Message {
+            reasoning: None,
             role: "user".to_string(),
             content: MessageContent::Text("x".repeat(4_000)),
         }];
@@ -1581,6 +1627,7 @@ mod tests {
         let session = orch.sessions.get_mut(&id).unwrap();
         for idx in 0..8 {
             session.messages.push(Message {
+                reasoning: None,
                 role: if idx % 2 == 0 { "user" } else { "assistant" }.to_string(),
                 content: MessageContent::Text(format!("message-{idx}: {}", "x".repeat(40_000))),
             });
