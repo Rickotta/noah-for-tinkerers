@@ -1,6 +1,6 @@
 # Noah Trial for Windows x64
 
-Download the installer and `SHA256SUMS.txt` from the [GitHub releases in the fork](https://github.com/Rickotta/noah-for-tinkerers/releases).
+Download the installer and `SHA256SUMS.txt` from the [Windows trial prerelease](https://github.com/Rickotta/noah-for-tinkerers/releases/tag/windows-trial-1bf74408027f).
 Run this command in the download directory and compare the hash with the entry for the installer:
 
 ```powershell
@@ -84,5 +84,11 @@ did not run. Live calls may incur charges.
   replay of multiple tool calls and results, replay across turns, malformed
   calls, authentication errors and a denied action through the real approval
   gate. OpenAI and Anthropic regression tests also ran.
+- The [GitHub Windows runner](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52078170337)
+  passed the frontend checks and built the native x64 MSVC release and
+  unsigned NSIS installer from commit `1bf7440`.
+- After downloading the published NSIS installer, we matched its SHA-256
+  checksum and confirmed that the payload contains the x64 executable and
+  playbooks. The installer has no Authenticode signature.
 - The interactive Windows VM acceptance checks require a separate run and
   authorization for any live API usage.
