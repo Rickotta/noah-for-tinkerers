@@ -91,6 +91,7 @@ pub struct Orchestrator {
     db: Arc<Mutex<rusqlite::Connection>>,
     /// Path to the knowledge directory for building the live TOC (includes `playbooks/`).
     knowledge_dir: std::path::PathBuf,
+    portable: bool,
     /// Set to true to cancel the current agentic loop.
     cancelled: Arc<AtomicBool>,
     /// Inspect-before-delete state: session_id -> set of inspected paths
@@ -127,6 +128,7 @@ impl Orchestrator {
             os_context,
             db,
             knowledge_dir,
+            portable: false,
             cancelled: Arc::new(AtomicBool::new(false)),
             inspected_paths: Arc::new(Mutex::new(HashMap::new())),
         }
@@ -178,6 +180,10 @@ impl Orchestrator {
         self.sessions
             .get(session_id)
             .and_then(|s| s.secrets.get(name).cloned())
+    }
+
+    pub fn enable_portable(&mut self) {
+        self.portable = true;
     }
 
     pub fn set_locale(&mut self, session_id: &str, locale: &str) {
@@ -350,15 +356,15 @@ impl Orchestrator {
             });
         }
 
-        let knowledge_ctx = knowledge::knowledge_toc(&self.knowledge_dir).unwrap_or_default();
         let locale = self.sessions[session_id].locale.clone();
-        let mode = self.sessions[session_id].mode.clone();
-        let system = prompts::system_prompt_blocks(
-            &self.os_context,
-            &knowledge_ctx,
-            locale.as_deref(),
-            &mode,
-        );
+        let system = if self.portable {
+            prompts::portable_prompt(locale.as_deref())
+        } else {
+            let knowledge = knowledge::knowledge_toc(&self.knowledge_dir).unwrap_or_default();
+            prompts::system_prompt_blocks(
+                &self.os_context, &knowledge, locale.as_deref(), &self.sessions[session_id].mode,
+            )
+        };
         let tool_defs = self.router.tool_definitions();
 
         // Reset cancellation flag at the start of each user message.
@@ -952,7 +958,7 @@ impl Orchestrator {
 
         // Fleet policy override: check if admin has defined a safety rule for this tool.
         let policy_app_dir = self.knowledge_dir.parent().unwrap_or(&self.knowledge_dir);
-        if let Some(policy) = crate::fleet_policy::FleetPolicy::load(policy_app_dir) {
+        if let Some(policy) = (!self.portable).then(|| crate::fleet_policy::FleetPolicy::load(policy_app_dir)).flatten() {
             if let Some(effect) =
                 crate::fleet_policy::resolve_safety_effect(&policy, tool_name, tool_input)
             {

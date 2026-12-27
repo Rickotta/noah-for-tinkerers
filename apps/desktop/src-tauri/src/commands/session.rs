@@ -27,6 +27,10 @@ pub async fn create_session(state: State<'_, AppState>) -> Result<SessionInfo, S
     {
         let conn = state.db.lock().await;
         if let Err(e) = journal::create_session_record(&conn, &id, &created_at) {
+            if state.portable.is_some() {
+                orchestrator.end_session(&id);
+                return Err("Could not save the session. Check portable storage and free space.".into());
+            }
             eprintln!("[warn] Failed to persist session record: {}", e);
         }
     }
@@ -83,7 +87,7 @@ pub async fn end_session(state: State<'_, AppState>, session_id: String) -> Resu
             .ok()
             .and_then(|sessions| sessions.into_iter().find(|s| s.id == session_id));
 
-        if let Some(config) = DashboardConfig::load(&state.app_dir) {
+        if let Some(config) = state.portable.is_none().then(|| DashboardConfig::load(&state.app_dir)).flatten() {
             let sid = session_id.clone();
             let title = session_record.as_ref().and_then(|s| s.title.clone());
             let summary = session_record
@@ -206,7 +210,7 @@ pub async fn mark_resolved(
         .ok()
         .and_then(|sessions| sessions.into_iter().find(|s| s.id == session_id));
 
-    if let Some(config) = DashboardConfig::load(&state.app_dir) {
+    if let Some(config) = state.portable.is_none().then(|| DashboardConfig::load(&state.app_dir)).flatten() {
         let sid = session_id.clone();
         let title = session_record.as_ref().and_then(|s| s.title.clone());
         let summary = session_record
@@ -318,6 +322,23 @@ pub async fn export_session(
         env!("CARGO_PKG_VERSION")
     ));
 
+    if let Some(portable) = &state.portable {
+        use std::io::Write;
+        if session.is_none() {
+            return Err("Session not found".into());
+        }
+        let directory = portable.directory().join("Reports");
+        crate::portable::ensure_dir(&directory).map_err(|error| error.to_string())?;
+        let path = directory.join(format!("session-{}.md", uuid::Uuid::new_v4()));
+        let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+            .map_err(|error| error.to_string())?;
+        if let Err(error) = file.write_all(md.as_bytes()).and_then(|_| file.sync_all()) {
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            return Err(error.to_string());
+        }
+        return Ok(path.to_string_lossy().into_owned());
+    }
     Ok(md)
 }
 

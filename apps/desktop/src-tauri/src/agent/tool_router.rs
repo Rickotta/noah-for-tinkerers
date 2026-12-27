@@ -18,6 +18,10 @@ impl ToolRouter {
         self.tools.push(tool);
     }
 
+    pub fn remove(&mut self, name: &str) {
+        self.tools.retain(|tool| tool.name() != name);
+    }
+
     /// Look up a tool by name.
     pub fn find_tool(&self, name: &str) -> Option<&dyn Tool> {
         self.tools.iter().find(|t| t.name() == name).map(|t| &**t)

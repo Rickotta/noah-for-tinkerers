@@ -19,7 +19,9 @@ pub async fn set_llm_provider(state: State<'_, AppState>, provider: Provider) ->
         let preferences = crate::load_model_preferences(&conn, provider, &state.model_catalog).map_err(|e| e.to_string())?;
         journal::set_setting(&conn, "llm_provider", provider.setting_value())
             .map_err(|e| format!("Failed to save provider: {e}"))?;
-        orch.set_auth(crate::load_provider_auth(provider, &state.app_dir, &state.provider_keys));
+        let auth = if state.portable.is_some() { crate::memory_auth(provider, String::new()) }
+            else { crate::load_provider_auth(provider, &state.app_dir, &state.provider_keys) };
+        orch.set_auth(auth);
         orch.set_model_preferences(preferences);
     }
     Ok(orch.has_api_key())
@@ -80,6 +82,15 @@ pub async fn has_api_key(state: State<'_, AppState>) -> Result<bool, String> {
 #[tauri::command]
 pub async fn set_api_key(state: State<'_, AppState>, api_key: String) -> Result<(), String> {
     let mut orch = state.orchestrator.lock().await;
+    if state.portable.is_some() {
+        let key = api_key.trim();
+        if key.is_empty() || key.len() > 512 || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+            return Err("Invalid API key format.".into());
+        }
+        let provider = orch.provider();
+        orch.set_auth(crate::memory_auth(provider, key.to_owned()));
+        return Ok(());
+    }
     if orch.provider() != Provider::Anthropic
         || [&state.provider_keys.openai, &state.provider_keys.deepseek, &state.provider_keys.mistral]
             .iter().any(|key| !key.is_empty() && api_key.trim() == key.as_str())
@@ -101,6 +112,11 @@ pub async fn get_auth_mode(state: State<'_, AppState>) -> Result<String, String>
 #[tauri::command]
 pub async fn clear_auth(state: State<'_, AppState>) -> Result<(), String> {
     let mut orch = state.orchestrator.lock().await;
+    if state.portable.is_some() {
+        let provider = orch.provider();
+        orch.set_auth(crate::memory_auth(provider, String::new()));
+        return Ok(());
+    }
     match orch.provider() {
         Provider::OpenAi => return Err("Remove OPENAI_API_KEY from the launch environment and restart Noah.".into()),
         Provider::DeepSeek => return Err("Remove DEEPSEEK_API_KEY from the launch environment and restart Noah.".into()),
@@ -124,6 +140,7 @@ pub async fn get_build_commit() -> Option<&'static str> {
 
 #[tauri::command]
 pub async fn get_telemetry_consent(state: State<'_, AppState>) -> Result<bool, String> {
+    if state.portable.is_some() { return Ok(false); }
     let conn = state.db.lock().await;
     let value = journal::get_setting(&conn, "telemetry_consent")
         .map_err(|e| format!("Failed to get setting: {}", e))?;
@@ -135,6 +152,7 @@ pub async fn set_telemetry_consent(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
+    if state.portable.is_some() { return Ok(()); }
     let conn = state.db.lock().await;
     journal::set_setting(
         &conn,
@@ -150,6 +168,7 @@ pub async fn track_event(
     event_type: String,
     data: String,
 ) -> Result<(), String> {
+    if state.portable.is_some() { return Ok(()); }
     // Only record if telemetry is opted-in
     let conn = state.db.lock().await;
     let consent = journal::get_setting(&conn, "telemetry_consent").map_err(|e| format!("{}", e))?;
@@ -238,6 +257,7 @@ pub async fn get_feedback_context(state: State<'_, AppState>) -> Result<Feedback
 /// (None or "true" → true; only an explicit "false" disables it).
 #[tauri::command]
 pub async fn get_byok_telemetry_enabled(state: State<'_, AppState>) -> Result<bool, String> {
+    if state.portable.is_some() { return Ok(false); }
     let conn = state.db.lock().await;
     let value = journal::get_setting(&conn, "byok_telemetry_enabled")
         .map_err(|e| format!("Failed to get setting: {}", e))?;
@@ -249,6 +269,7 @@ pub async fn set_byok_telemetry_enabled(
     state: State<'_, AppState>,
     enabled: bool,
 ) -> Result<(), String> {
+    if state.portable.is_some() { return Ok(()); }
     let conn = state.db.lock().await;
     journal::set_setting(
         &conn,
@@ -263,6 +284,7 @@ pub async fn set_byok_telemetry_enabled(
 /// no identifiers of any kind.
 #[tauri::command]
 pub async fn notify_issue_fixed(state: State<'_, AppState>) -> Result<(), String> {
+    if state.portable.is_some() { return Ok(()); }
     {
         let conn = state.db.lock().await;
         let value =
@@ -287,6 +309,7 @@ pub async fn link_dashboard(
     state: State<'_, AppState>,
     enrollment_url: String,
 ) -> Result<String, String> {
+    if state.portable.is_some() { return Err("Fleet is unavailable in portable mode".into()); }
     use crate::dashboard_link::{self, DashboardConfig};
 
     let (base_url, token) =

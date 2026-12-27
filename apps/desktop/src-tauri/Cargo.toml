@@ -34,8 +34,12 @@ html2text = "0.12"
 noah-tools = { path = "../../../crates/noah-tools" }
 hostname = "0.4"
 sha2 = "0.10"
+zip = { version = "4.6.1", default-features = false }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["rt", "macros"] }
 tempfile = "3"
 wiremock = "0.6"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_UI_WindowsAndMessaging", "Win32_System_SystemInformation", "Win32_Storage_FileSystem"] }

@@ -639,26 +639,27 @@ pub fn mark_session_resolved(conn: &Connection, id: &str, resolved: bool) -> Res
 
 /// Delete a session and all its related data (messages, journal entries, traces).
 pub fn delete_session(conn: &Connection, id: &str) -> Result<()> {
-    conn.execute(
+    let tx = conn.unchecked_transaction()?;
+    tx.execute(
         "DELETE FROM messages WHERE session_id = ?1",
         rusqlite::params![id],
     )
     .context("Failed to delete messages")?;
-    conn.execute(
+    tx.execute(
         "DELETE FROM journal WHERE session_id = ?1",
         rusqlite::params![id],
     )
     .context("Failed to delete journal entries")?;
-    conn.execute("DELETE FROM llm_interventions WHERE session_id = ?1", [id])
+    tx.execute("DELETE FROM llm_interventions WHERE session_id = ?1", [id])
         .context("Failed to delete intervention usage")?;
-    conn.execute(
+    tx.execute(
         "DELETE FROM llm_traces WHERE session_id = ?1",
         rusqlite::params![id],
     )
     .context("Failed to delete traces")?;
-    conn.execute("DELETE FROM sessions WHERE id = ?1", rusqlite::params![id])
+    tx.execute("DELETE FROM sessions WHERE id = ?1", rusqlite::params![id])
         .context("Failed to delete session")?;
-    Ok(())
+    tx.commit().context("Failed to commit session deletion")
 }
 
 // ── Message persistence ────────────────────────────────────────────────

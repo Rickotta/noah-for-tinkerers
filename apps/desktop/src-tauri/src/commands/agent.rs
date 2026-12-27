@@ -404,6 +404,9 @@ async fn run_agent_turn_inner(
     meter: &crate::agent::usage_meter::UsageMeter,
 ) -> Result<String, String> {
     let mut orchestrator = state.orchestrator.lock().await;
+    if state.portable.is_some() && orchestrator.llm_clone().contains_active_key(&message) {
+        return Err("Remove the API key from the chat message.".into());
+    }
     orchestrator.restore_session_if_needed(session_id).await
         .map_err(|error| error.to_string())?;
     if let Some(locale) = locale.filter(|locale| crate::agent::prompts::response_language(locale).is_some()) {
@@ -419,12 +422,14 @@ async fn run_agent_turn_inner(
             if let Err(e) =
                 journal::save_message_with_flags(&conn, session_id, "user", &message, false, true)
             {
+                if state.portable.is_some() { return Err("Portable storage is unavailable or full.".into()); }
                 eprintln!("[warn] Failed to persist user confirmation message: {}", e);
             }
             if let Err(e) = journal::mark_last_action_taken(&conn, &session_id) {
                 eprintln!("[warn] Failed to mark action taken: {}", e);
             }
         } else if let Err(e) = journal::save_message(&conn, session_id, "user", &message) {
+            if state.portable.is_some() { return Err("Portable storage is unavailable or full.".into()); }
             eprintln!("[warn] Failed to persist user message: {}", e);
         }
     }
@@ -465,6 +470,7 @@ async fn run_agent_turn_inner(
     {
         let conn = state.db.lock().await;
         if let Err(e) = journal::save_message(&conn, session_id, "assistant", &result) {
+            if state.portable.is_some() { return Err("Portable storage is unavailable or full.".into()); }
             eprintln!("[warn] Failed to persist assistant message: {}", e);
         }
     }
@@ -548,6 +554,7 @@ pub async fn store_secret(
     secret_name: String,
     secret_value: String,
 ) -> Result<(), String> {
+    if state.portable.is_some() { return Err("Secret-writing tools are unavailable in portable mode".into()); }
     let mut orch = state.orchestrator.lock().await;
     orch.store_secret(&session_id, &secret_name, &secret_value);
     Ok(())

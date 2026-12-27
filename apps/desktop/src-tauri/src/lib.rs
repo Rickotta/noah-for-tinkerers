@@ -1,3 +1,5 @@
+mod portable_tools;
+mod portable;
 pub mod agent;
 mod commands;
 mod dashboard_link;
@@ -29,6 +31,8 @@ use safety::journal;
 
 /// Shared application state managed by Tauri.
 pub struct AppState {
+    pub(crate) portable: Option<portable::Portable>,
+    pub(crate) portable_catalog: Option<Arc<portable_tools::Catalog>>,
     provider_keys: ProviderKeys,
     model_catalog: Arc<ModelCatalog>,
     pub orchestrator: Mutex<Orchestrator>,
@@ -109,6 +113,15 @@ fn load_provider_auth(provider: Provider, app_dir: &std::path::Path, keys: &Prov
         Provider::OpenAi => AuthMode::OpenAi(keys.openai.clone()),
         Provider::DeepSeek => AuthMode::DeepSeek(keys.deepseek.clone()),
         Provider::Mistral => AuthMode::Mistral(keys.mistral.clone()),
+    }
+}
+
+fn memory_auth(provider: Provider, key: String) -> AuthMode {
+    match provider {
+        Provider::Anthropic => AuthMode::ApiKey(key),
+        Provider::OpenAi => AuthMode::OpenAi(key),
+        Provider::DeepSeek => AuthMode::DeepSeek(key),
+        Provider::Mistral => AuthMode::Mistral(key),
     }
 }
 
@@ -260,11 +273,23 @@ fn set_native_menu(app: &tauri::AppHandle, locale: &str) -> tauri::Result<()> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let mistral_debug = std::env::var("NOAH_MISTRAL_DEBUG").as_deref() == Ok("1");
-    let provider_keys = ProviderKeys {
-        openai: launch_key("OPENAI_API_KEY"),
-        deepseek: launch_key("DEEPSEEK_API_KEY"),
-        mistral: launch_key("MISTRAL_API_KEY"),
+    let portable = match portable::Portable::from_launch() {
+        Ok(mode) => mode,
+        Err(error) => {
+            portable::show_launch_error(&format!("Impossibile avviare Noah Portable. / Could not start Noah Portable.\n{error:#}"));
+            return;
+        }
+    };
+    let is_portable = portable.is_some();
+    let mistral_debug = !is_portable && std::env::var("NOAH_MISTRAL_DEBUG").as_deref() == Ok("1");
+    let provider_keys = if is_portable {
+        ProviderKeys::default()
+    } else {
+        ProviderKeys {
+            openai: launch_key("OPENAI_API_KEY"),
+            deepseek: launch_key("DEEPSEEK_API_KEY"),
+            mistral: launch_key("MISTRAL_API_KEY"),
+        }
     };
     // At desktop startup, before Tauri starts threads or launches child
     // processes, remove the credential from the environment they inherit.
@@ -273,6 +298,9 @@ pub fn run() {
         std::env::remove_var("OPENAI_API_KEY");
         std::env::remove_var("DEEPSEEK_API_KEY");
         std::env::remove_var("MISTRAL_API_KEY");
+        if is_portable {
+            std::env::remove_var("ANTHROPIC_API_KEY");
+        }
     }
 
     // Disable GPU acceleration for WebKit2GTK on Linux to fix GBM/EGL errors
@@ -283,10 +311,19 @@ pub fn run() {
         std::env::set_var("WEBKIT_DISABLE_GPU_COMPOSITING", "1");
     }
 
-    tauri::Builder::default()
-        .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_process::init())
-        .plugin(tauri_plugin_deep_link::init())
+    let mut context = tauri::generate_context!();
+    let mut builder = tauri::Builder::default();
+    if is_portable {
+        context.config_mut().app.windows[0].create = false;
+        context.config_mut().app.security.csp = Some(tauri::utils::config::Csp::Policy(
+            "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost https://ipc.localhost; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'".into()
+        ));
+    } else {
+        builder = builder.plugin(tauri_plugin_opener::init())
+            .plugin(tauri_plugin_process::init())
+            .plugin(tauri_plugin_deep_link::init());
+    }
+    let result = builder
         .setup(move |app| {
             // Cold-start deep link on Windows/Linux: when the OS launches
             // Noah by opening a noah:// URL, the URL arrives as argv[1].
@@ -299,7 +336,9 @@ pub fn run() {
             #[cfg(any(target_os = "windows", target_os = "linux"))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
-                app.deep_link().handle_cli_arguments(std::env::args());
+                if !is_portable {
+                    app.deep_link().handle_cli_arguments(std::env::args());
+                }
             }
 
             if cfg!(target_os = "macos") {
@@ -307,39 +346,36 @@ pub fn run() {
             }
 
             // Initialise the journal database.
-            let app_dir = app
-                .path()
-                .app_data_dir()
-                .expect("Failed to resolve app data directory");
-            std::fs::create_dir_all(&app_dir).expect("Failed to create app data directory");
-
-            // Migrate old data only for the original app identifier. The
-            // Windows trial keeps its own data alongside any existing install.
-            if app.config().identifier == "app.onnoah.tinkerers" {
+            let app_dir = match &portable {
+                Some(portable) => portable.directory().to_owned(),
+                None => app.path().app_data_dir()?,
+            };
+            std::fs::create_dir_all(&app_dir)?;
+            if !is_portable && app.config().identifier == "app.onnoah.tinkerers" {
                 migrate_old_data_dir(&app_dir);
             }
-
             let db_path = app_dir.join("journal.db");
-            let legacy_install = db_path.exists() || app_dir.join("api_key.txt").exists();
-            let db_path_str = db_path.to_str().expect("Invalid database path");
-
-            // Try to open the database; if corrupted, back it up and start fresh.
-            let db = match journal::init_db(db_path_str) {
-                Ok(db) => db,
-                Err(_) => {
-                    // Rename corrupted DB to .bak
-                    let bak_path = app_dir.join("journal.db.bak");
-                    let _ = std::fs::rename(&db_path, &bak_path);
-                    eprintln!(
-                        "Warning: journal.db was corrupted. Backed up to journal.db.bak and starting fresh."
-                    );
-                    journal::init_db(db_path_str)
-                        .expect("Failed to create fresh journal database")
+            let legacy_install = !is_portable && (db_path.exists() || app_dir.join("api_key.txt").exists());
+            let db_path_str = db_path.to_str().ok_or_else(|| anyhow::anyhow!("Invalid journal path"))?;
+            let db = if is_portable {
+                // In portable mode I/O errors can mean media removal or disk
+                // full. Do not replace or silently reinitialize that journal.
+                let db = journal::init_db(db_path_str)?;
+                db.execute_batch("PRAGMA journal_mode=DELETE; PRAGMA synchronous=FULL; PRAGMA secure_delete=ON;")?;
+                db
+            } else {
+                match journal::init_db(db_path_str) {
+                    Ok(db) => db,
+                    Err(_) => {
+                        let _ = std::fs::rename(&db_path, app_dir.join("journal.db.bak"));
+                        eprintln!("Warning: journal.db was corrupted. Backed up to journal.db.bak and starting fresh.");
+                        journal::init_db(db_path_str)?
+                    }
                 }
             };
-
             let provider = initialize_provider(&db, legacy_install)?;
-            let model_catalog = Arc::new(ModelCatalog::load(&app_dir));
+            let config_dir = portable.as_ref().map_or_else(|| app_dir.clone(), |portable| portable.root().join("Config"));
+            let model_catalog = Arc::new(ModelCatalog::load(&config_dir));
             let preferences = load_model_preferences(&db, provider, &model_catalog)?;
 
             // Wrap DB in Arc<Mutex<>> early so tools can share it.
@@ -349,42 +385,38 @@ pub fn run() {
             let knowledge_dir = knowledge::init_knowledge_dir(&app_dir)
                 .expect("Failed to create knowledge directory");
 
-            // Run file-based migrations (e.g. artifact → knowledge file migration).
-            {
+            let mut router = ToolRouter::new();
+            if let Some(portable) = &portable {
+                portable_tools::register(&mut router, portable);
+            } else {
                 let conn = db_arc.blocking_lock();
-                journal::run_file_migrations(&conn, &knowledge_dir)
-                    .expect("Failed to run file migrations");
+                journal::run_file_migrations(&conn, &knowledge_dir)?;
+                platform::register_platform_tools(&mut router, Some(&db_path));
+                router.register(Box::new(knowledge::WriteKnowledgeTool::new(knowledge_dir.clone())));
+                router.register(Box::new(knowledge::KnowledgeSearchTool::new(knowledge_dir.clone())));
+                router.register(Box::new(knowledge::KnowledgeReadTool::new(knowledge_dir.clone())));
+                router.register(Box::new(web_fetch::WebFetchTool));
+            }
+            ui_tools::register_ui_tools(&mut router);
+            if is_portable {
+                router.remove("write_secret");
             }
 
-            // Build the tool router and register platform tools.
-            let mut router = ToolRouter::new();
-            platform::register_platform_tools(&mut router, Some(&db_path));
-
-            // Register knowledge tools.
-            router.register(Box::new(knowledge::WriteKnowledgeTool::new(knowledge_dir.clone())));
-            router.register(Box::new(knowledge::KnowledgeSearchTool::new(knowledge_dir.clone())));
-            router.register(Box::new(knowledge::KnowledgeReadTool::new(knowledge_dir.clone())));
-
-            // Register UI tools.
-            ui_tools::register_ui_tools(&mut router);
-
-            // Register web_fetch tool.
-            router.register(Box::new(web_fetch::WebFetchTool));
-
-            // Seed bundled playbooks into knowledge/playbooks/ and register activate_playbook.
-            // Playbooks ship as Tauri bundled resources (plain files, not compiled in).
-            let bundled_playbooks = app
-                .path()
-                .resource_dir()
-                .expect("Failed to resolve resource directory")
-                .join("playbooks");
-            let playbook_registry = playbooks::PlaybookRegistry::init(&knowledge_dir, &bundled_playbooks)
-                .expect("Failed to initialise playbooks");
+            let playbook_registry = if is_portable {
+                playbooks::PlaybookRegistry { playbooks_dir: knowledge_dir.join("playbooks"), metas: Vec::new() }
+            } else {
+                let resources = app.path().resource_dir()?.join("playbooks");
+                playbooks::PlaybookRegistry::init(&knowledge_dir, &resources)?
+            };
             let playbook_registry = Arc::new(RwLock::new(playbook_registry));
-            router.register(Box::new(playbooks::ActivatePlaybookTool::new(playbook_registry.clone())));
-
-            let auth = load_provider_auth(provider, &app_dir, &provider_keys);
+            if !is_portable {
+                router.register(Box::new(playbooks::ActivatePlaybookTool::new(playbook_registry.clone())));
+            }
+            let auth = if is_portable { memory_auth(provider, String::new()) } else { load_provider_auth(provider, &app_dir, &provider_keys) };
             let mut llm = LlmClient::with_auth(auth);
+            if is_portable {
+                llm.use_direct_transport();
+            }
             llm.set_model_catalog(Arc::clone(&model_catalog));
             llm.set_model_preferences(preferences);
             if mistral_debug {
@@ -394,20 +426,19 @@ pub fn run() {
             let pending_approvals: PendingApprovals =
                 Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<bool>>::new()));
 
-            // Gather OS context for the system prompt.
-            let machine_ctx = machine_context::MachineContext::load_or_gather(&app_dir)
-                .to_prompt_string();
-            let snapshot_ctx = system_snapshot::SystemSnapshot::load_or_gather(&app_dir)
-                .to_prompt_string();
-            let os_context = if snapshot_ctx.is_empty() {
-                machine_ctx
+            let os_context = if is_portable {
+                "Windows portable intervention. Use only the registered read-only diagnostics.".into()
             } else {
-                format!("{}\n{}", machine_ctx, snapshot_ctx)
+                let machine = machine_context::MachineContext::load_or_gather(&app_dir).to_prompt_string();
+                let snapshot = system_snapshot::SystemSnapshot::load_or_gather(&app_dir).to_prompt_string();
+                if snapshot.is_empty() { machine } else { format!("{machine}\n{snapshot}") }
             };
-
-            // Build the orchestrator.
-            let orchestrator =
-                Orchestrator::new(llm, router, os_context, pending_approvals.clone(), db_arc.clone(), knowledge_dir.clone());
+            let mut orchestrator = Orchestrator::new(
+                llm, router, os_context, pending_approvals.clone(), db_arc.clone(), knowledge_dir.clone(),
+            );
+            if is_portable {
+                orchestrator.enable_portable();
+            }
             let cancelled = orchestrator.cancelled_flag();
 
             // Build the scanner manager with registered scanners.
@@ -433,6 +464,8 @@ pub fn run() {
 
             // Manage shared state.
             app.manage(AppState {
+                portable_catalog: portable.as_ref().map(|portable| Arc::new(portable_tools::Catalog::new(portable))),
+                portable,
                 provider_keys: provider_keys.clone(),
                 model_catalog,
                 orchestrator: Mutex::new(orchestrator),
@@ -446,26 +479,40 @@ pub fn run() {
                 playbook_registry,
             });
 
-            // Refresh machine context and system snapshot in background (avoids
-            // blocking main thread with slow commands on Windows).
-            tauri::async_runtime::spawn(async move {
-                tokio::task::spawn_blocking(move || {
-                    machine_context::MachineContext::refresh_if_stale(&ctx_dir);
-                }).await.ok();
-            });
-            tauri::async_runtime::spawn(async move {
-                tokio::task::spawn_blocking(move || {
-                    system_snapshot::SystemSnapshot::refresh_if_stale(&snap_dir);
-                }).await.ok();
-            });
+            if !is_portable {
+                tauri::async_runtime::spawn(async move {
+                    tokio::task::spawn_blocking(move || {
+                        machine_context::MachineContext::refresh_if_stale(&ctx_dir);
+                    }).await.ok();
+                });
+                tauri::async_runtime::spawn(async move {
+                    tokio::task::spawn_blocking(move || {
+                        system_snapshot::SystemSnapshot::refresh_if_stale(&snap_dir);
+                    }).await.ok();
+                });
+            }
 
             // Background scanner manager is built for its trigger/pause
             // handles (stored in AppState) but is not spawned on a schedule.
             let _ = scanner_mgr;
 
+            if is_portable {
+                tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
+                    .on_navigation(|url| url.scheme() == "tauri" || matches!(
+                        (url.scheme(), url.host_str()), ("http" | "https", Some("tauri.localhost"))
+                    ))
+                    .on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny)
+                    .on_download(|_, _| false)
+                    .build()?;
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            commands::portable::portable_info,
+            commands::portable::portable_delete_case,
+            commands::portable::portable_open_case,
+            commands::portable::portable_catalog,
+            commands::portable::portable_approve_identity,
             commands::session::create_session,
             commands::session::get_session,
             commands::session::end_session,
@@ -517,8 +564,14 @@ pub fn run() {
             commands::settings::set_byok_telemetry_enabled,
             commands::settings::notify_issue_fixed,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .run(context);
+    if let Err(error) = result {
+        if is_portable {
+            portable::show_launch_error(&format!("Impossibile avviare Noah Portable. / Could not start Noah Portable.\n{error}"));
+        } else {
+            panic!("error while running tauri application: {error}");
+        }
+    }
 }
 
 #[cfg(test)]

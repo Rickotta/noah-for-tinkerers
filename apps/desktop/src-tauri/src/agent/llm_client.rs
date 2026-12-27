@@ -274,6 +274,7 @@ pub struct LlmClient {
     catalog: Arc<ModelCatalog>,
     client: reqwest::Client,
     direct_client: Option<reqwest::Client>,
+    portable_transport: bool,
     mistral_debug: Option<Arc<mistral_debug::MistralDebug>>,
     /// Test-only base-URL override (e.g. an unreachable address to force
     /// request failures). Never set in production paths.
@@ -471,11 +472,24 @@ impl LlmClient {
             preferences: ModelPreferences::default(),
             catalog: Arc::new(ModelCatalog::default()),
             direct_client,
+            portable_transport: false,
             mistral_debug: None,
             client,
             #[cfg(test)]
             api_url_override: None,
         }
+    }
+
+    pub fn use_direct_transport(&mut self) {
+        // Used for portable Claude as well as native direct providers.
+        self.portable_transport = true;
+    }
+
+    pub fn contains_active_key(&self, text: &str) -> bool {
+        let key = match &self.auth {
+            AuthMode::ApiKey(key) | AuthMode::OpenAi(key) | AuthMode::DeepSeek(key) | AuthMode::Mistral(key) => key,
+        };
+        !key.is_empty() && text.contains(key)
     }
 
     pub fn enable_mistral_debug(&mut self, directory: std::path::PathBuf, tools: Vec<ToolDef>) {
@@ -562,7 +576,7 @@ impl LlmClient {
         if let Some(url) = &self.api_url_override {
             return format!("{}/v1/messages", url.trim_end_matches('/'));
         }
-        if let Some(url) = env_api_url() {
+        if let Some(url) = (!self.portable_transport).then(env_api_url).flatten() {
             return format!("{}/v1/messages", url.trim_end_matches('/'));
         }
         ANTHROPIC_API_URL.to_string()
@@ -877,8 +891,11 @@ impl LlmClient {
         let mut requested_model = body.model.clone();
         let mut diagnostic_request = None;
         let builder = match &self.auth {
-            AuthMode::ApiKey(key) => self.client
-                .post(self.api_url())
+            AuthMode::ApiKey(key) => (if self.portable_transport {
+                self.direct_client.as_ref().context("Could not initialize direct HTTPS")?
+            } else {
+                &self.client
+            }).post(self.api_url())
                 .header("anthropic-version", API_VERSION)
                 .header("x-api-key", key)
                 .json(body),
