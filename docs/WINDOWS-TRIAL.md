@@ -1,6 +1,6 @@
 # Noah Trial for Windows x64
 
-Download the installer and `SHA256SUMS.txt` from the [Windows trial prerelease](https://github.com/Rickotta/noah-for-tinkerers/releases/tag/windows-trial-1bf74408027f).
+Download the installer and `SHA256SUMS.txt` from the [Windows trial prerelease for your build](https://github.com/Rickotta/noah-for-tinkerers/releases).
 Run this command in the download directory and compare the hash with the entry for the installer:
 
 ```powershell
@@ -83,29 +83,62 @@ did not run. Live calls may incur charges.
 
 ## Mistral 400 diagnostics
 
-A direct Nano request succeeded during the Windows test, while the first
-Noah chat request returned HTTP 400. The original build discarded the error
-body, so the exact field rejected by the service remains unconfirmed. The
-new payload omits optional `reasoning_effort` for standard requests, keeps
-Nano as the default, and reports recognized error fields and reasons in
-chat. Raw API text, echoed values and credentials stay out of these errors.
+The direct PowerShell request to Nano succeeded during the Windows trial.
+The build from `daa6132` still returned HTTP 400 on the first chat message.
+There is no confirmed cause yet. The diagnostic build uses the same
+production request and adds local reporting. Settings shows the active model
+ID and the full source commit.
 
-The installer embeds Microsoft's offline WebView2 runtime. Installing
-WebView2 no longer depends on downloading it from the test machine.
-Using a live provider still requires network access.
+### Enable local debug and export the synthetic fixture
 
-## Verification
+Close Noah first. In the PowerShell launcher above, set
+`$env:NOAH_MISTRAL_DEBUG = '1'` before `Start-Process` and remove it in
+`finally` with `Remove-Item Env:NOAH_MISTRAL_DEBUG`. Use the Mistral key
+variable and check the model and reasoning setting in Noah. Debug mode is
+off by default and lasts for that launch.
 
-- 64 focused Rust tests and 23 focused frontend tests passed locally.
-  TypeScript checking and the production frontend build also succeeded.
-- Request-contract checks and local HTTP mocks covered the initial Nano
-  payload, Flash selection, tool calls and redacted validation details.
-- The [GitHub Windows runner](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52108050180)
-  passed the frontend checks and built the native x64 NSIS installer from
-  commit `daa6132`.
-- We downloaded the prerelease, matched the SHA-256 checksum and verified
-  the unsigned NSIS payload contains both the x64 Noah executable and the
-  full Microsoft WebView2 Runtime Installer.
-- A live Windows test is still needed for the first Nano and Flash requests,
-  a tool round trip with optional reasoning, and installation on an offline
-  Windows VM where WebView2 is absent.
+Under `%APPDATA%\app.onnoah.openai-trial`, Noah creates `mistral-probe.json`
+at startup. It contains the shipped system instructions with synthetic
+machine context, plus the exact tool definitions registered by that build.
+No chat is needed to generate the fixture. The app writes
+`mistral-chat-error.json` after a failed chat request,
+`mistral-chat-response.json` after a successful HTTP chat response, and
+`mistral-auxiliary.json` for operations such as titles. Each file keeps the
+latest exchange in its category. These reports include HTTP status, safe
+validation details, request structure and token counts when available.
+Headers, keys, raw API messages, local machine details, prompts, tool
+arguments, tool results and reasoning content are excluded. The files are
+local. Close Noah and delete the files when finished.
+
+### Reproduce against the official API
+
+Use [test-mistral.ps1](../scripts/test-mistral.ps1) from a trusted copy of the
+fork. First run the script without `-Live` to print the sequence without
+contacting the API. It finds the synthetic fixture in the default trial
+data directory. Use `-Fixture` to point to a different location. Use only a
+fixture exported by Noah for this diagnostic. Never use a chat export.
+
+```powershell
+.\test-mistral.ps1
+.\test-mistral.ps1 -Live -IsolateTools -VerifyToolCalls
+```
+
+The live run may incur charges. It reads `MISTRAL_API_KEY` from the process
+environment or prompts for it with hidden input. The first call sends only
+the model and a fixed user message. The next requests add the system prompt,
+`max_tokens`, `stream: false`, a basic function, `strict: false`, and the
+Windows tool catalog. The run stops at the first rejection. With
+`-IsolateTools`, a catalog rejection triggers bounded subdivision of the
+catalog. `-VerifyToolCalls` checks the API's response for the read-only
+`win_system_info` function and sends a synthetic result back with the same
+call ID. The script never executes a tool. Add `-Reasoning` to also test
+`reasoning_effort: high` and replay the assistant reasoning chunks. Add
+`-Model mistral-5-flash` to test Flash.
+
+To report the result, share the `stage=…` lines through the first failing
+stage and the matching `mistral-chat-error.json` if available. If every
+synthetic stage passes but Noah still returns 400, the chat report can show
+where the real request diverges. Do not send the key, local logs or the raw
+API response. An end-to-end live test on Windows is still required.
+
+The unsigned installer includes the offline Microsoft WebView2 runtime.

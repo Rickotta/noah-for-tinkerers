@@ -16,9 +16,11 @@ import { useLocale } from "../i18n";
  */
 export function SettingsPanel() {
   const [version, setVersion] = useState("");
+  const [commit, setCommit] = useState<string | null>(null);
 
   useEffect(() => {
     commands.getAppVersion().then(setVersion).catch(() => {});
+    commands.getBuildCommit().then(setCommit).catch(() => {});
   }, []);
 
   const { preference: themePref, setTheme } = useTheme();
@@ -94,7 +96,7 @@ export function SettingsPanel() {
           </SettingsCard>
 
           {/* ── About / Update ───────────────────────────────────── */}
-          <AboutCard version={version} t={t} />
+          <AboutCard version={version} commit={commit} t={t} />
         </div>
       </div>
     </div>
@@ -220,6 +222,9 @@ function ApiKeySection({ t }: { t: Tt }) {
                 {model.options.map((option) => <option key={option.id} value={option.id}>{option.label}</option>)}
               </select>
             </label>
+            <p className="mb-3 text-caption text-text-muted">
+              {t("settings.activeModel", { model: model.model ?? model.default_model })}
+            </p>
             {model.options.some((option) => option.id === (model.model ?? model.default_model) && option.reasoning) && (
               <label className="flex items-center gap-2 mb-3 text-caption text-text-muted">
                 <input
@@ -337,7 +342,7 @@ function PrivacySection({ t }: { t: Tt }) {
   );
 }
 
-function AboutCard({ version, t }: { version: string; t: Tt }) {
+function AboutCard({ version, commit, t }: { version: string; commit: string | null; t: Tt }) {
   return (
     <SettingsCard>
       <div className="px-[22px] py-5">
@@ -349,6 +354,11 @@ function AboutCard({ version, t }: { version: string; t: Tt }) {
             <div className="text-caption text-text-muted mt-0.5">
               {t("settings.versionLine", { version: version || "…" })}
             </div>
+            {commit && (
+              <div className="text-caption text-text-muted mt-0.5 break-all">
+                {t("settings.buildCommit", { commit })}
+              </div>
+            )}
           </div>
         </div>
       </div>

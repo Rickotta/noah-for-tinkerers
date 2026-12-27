@@ -36,7 +36,16 @@ jobs:
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @noah/desktop exec tsc --noEmit
       - run: pnpm --filter @noah/desktop test src/components/SettingsPanel.test.tsx src/lib/tauri-commands.test.ts
+      - name: Check diagnostic script without API calls
+        shell: powershell
+        run: |
+          $plan = & ./scripts/test-mistral.ps1
+          if ($plan -notcontains '01-minimal' -or $plan -notcontains '06-tool-strict-false') {
+            throw 'The offline diagnostic plan did not contain the expected stages.'
+          }
       - name: Build unsigned installer
+        env:
+          NOAH_BUILD_COMMIT: ${{ github.sha }}
         run: pnpm --filter @noah/desktop tauri build --target x86_64-pc-windows-msvc --bundles nsis --no-sign --ci
       - name: Publish fork-only prerelease
         env:

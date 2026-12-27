@@ -118,6 +118,11 @@ pub async fn get_app_version() -> Result<String, String> {
 }
 
 #[tauri::command]
+pub async fn get_build_commit() -> Option<&'static str> {
+    option_env!("NOAH_BUILD_COMMIT")
+}
+
+#[tauri::command]
 pub async fn get_telemetry_consent(state: State<'_, AppState>) -> Result<bool, String> {
     let conn = state.db.lock().await;
     let value = journal::get_setting(&conn, "telemetry_consent")

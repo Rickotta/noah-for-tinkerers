@@ -14,6 +14,7 @@ afterEach(cleanup);
 it("uses the provider catalog and saves Mistral model and reasoning preferences", async () => {
   invoke.mockImplementation(async (command: string, args?: { provider: string }) => {
     switch (command) {
+      case "get_build_commit": return "daa6132c17e10000000000000000000000000000";
       case "get_llm_provider": return "openai";
       case "set_llm_provider":
       case "has_api_key": return true;
@@ -38,12 +39,15 @@ it("uses the provider catalog and saves Mistral model and reasoning preferences"
   await screen.findByRole("option", { name: "Mistral 5 Flash" });
   expect(screen.getByRole("option", { name: "Mistral 5 Nano" })).toBeTruthy();
   expect(screen.getByText(/Set MISTRAL_API_KEY/)).toBeTruthy();
+  expect(screen.getByText("Active model mistral-5-nano")).toBeTruthy();
+  expect(screen.getByText("Build commit daa6132c17e10000000000000000000000000000")).toBeTruthy();
 
   const model = screen.getByLabelText("Conversation model");
   expect(model).toHaveProperty("value", "");
   expect(screen.getByRole("option", { name: /default model.*mistral-5-nano/i })).toBeTruthy();
   fireEvent.change(model, { target: { value: "mistral-5-flash" } });
   await waitFor(() => expect(model).toHaveProperty("value", "mistral-5-flash"));
+  expect(screen.getByText("Active model mistral-5-flash")).toBeTruthy();
   fireEvent.click(screen.getByRole("checkbox", { name: /enable reasoning/i }));
   await waitFor(() => expect(screen.getByRole("checkbox", { name: /enable reasoning/i })).toHaveProperty("checked", true));
   expect(invoke).toHaveBeenCalledWith("set_llm_model", {

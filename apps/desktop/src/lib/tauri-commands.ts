@@ -304,6 +304,10 @@ export async function getAppVersion(): Promise<string> {
   return await invoke<string>("get_app_version");
 }
 
+export async function getBuildCommit(): Promise<string | null> {
+  return await invoke<string | null>("get_build_commit");
+}
+
 export async function cancelProcessing(): Promise<void> {
   await invoke<void>("cancel_processing");
 }
