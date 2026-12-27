@@ -3,7 +3,7 @@
 This repo is **Noah for Tinkerers** — the open-source, bring-your-own-key build of Noah (a
 Tauri desktop app that safely fixes computer problems with Claude). The in-app assistant is
 named "Noah"; the product/distribution is "Noah for Tinkerers". There is no backend — the app
-talks to Anthropic directly with the user's own API key. (The paid product lives in a separate
+talks directly to the selected provider with the user's own API key. (The paid product lives in a separate
 private repo; don't reintroduce billing/paywall/account code here.)
 
 ## Commit Policy
@@ -30,3 +30,9 @@ private repo; don't reintroduce billing/paywall/account code here.)
 - `apps/desktop/src-tauri/src/` — Rust backend (Tauri 2)
 - `crates/noah-tools/` — shared tool traits
 - Platform tools: `src-tauri/src/platform/{macos,windows}/`
+
+## Windows Portable
+- Keep the installed and USB distributions on the same Tauri binary and frontend. Select portable mode before WebView initialization.
+- Keep per-intervention journals, WebView data and reports in the portable layout. Keep portable keys in process memory.
+- Use the existing router with a separate portable allowlist. Catalog identity is never permission to execute a binary. Send only validated, bounded diagnostics to providers.
+- On `openai-integration`, use the fork's Windows trial workflow for unsigned ZIP and offline installer prereleases.

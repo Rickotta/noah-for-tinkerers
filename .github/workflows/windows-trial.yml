@@ -7,6 +7,7 @@ on:
       - .github/workflows/windows-trial.yml
       - apps/desktop/src-tauri/src/agent/model-catalog.json
       - apps/desktop/src-tauri/tauri.windows.conf.json
+      - scripts/package-portable.ps1
   workflow_dispatch:
 
 permissions:
@@ -47,6 +48,9 @@ jobs:
         env:
           NOAH_BUILD_COMMIT: ${{ github.sha }}
         run: pnpm --filter @noah/desktop tauri build --target x86_64-pc-windows-msvc --bundles nsis --no-sign --ci
+      - name: Package portable Windows x64 with official Fixed Version runtime
+        run: |
+          ./scripts/package-portable.ps1 -Executable target/x86_64-pc-windows-msvc/release/noah-desktop.exe -OutputZip Noah-Portable-Windows-x64.zip -SmokeTest
       - name: Publish fork-only prerelease
         env:
           GH_TOKEN: ${{ github.token }}
@@ -56,6 +60,8 @@ jobs:
           $installer = 'Noah-Trial-Windows-x64-setup.exe'
           Copy-Item $bundle.FullName $installer
           $checksum = (Get-FileHash -Algorithm SHA256 $installer).Hash.ToLowerInvariant()
-          "$checksum  $installer" | Set-Content -Encoding ascii SHA256SUMS.txt
+          $portable = 'Noah-Portable-Windows-x64.zip'
+          $portableChecksum = (Get-FileHash -Algorithm SHA256 $portable).Hash.ToLowerInvariant()
+          @("$checksum  $installer", "$portableChecksum  $portable") | Set-Content -Encoding ascii SHA256SUMS.txt
           $tag = "windows-trial-$($env:GITHUB_SHA.Substring(0, 12))"
-          gh release create $tag $installer SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'Noah Windows x64 Trial with offline WebView2' --notes-file docs/WINDOWS-TRIAL.md
+          gh release create $tag $installer $portable SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'Noah Portable and Installer Windows x64' --notes-file docs/PORTABLE.md
