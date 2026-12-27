@@ -368,6 +368,7 @@ impl Orchestrator {
         // from turns where the LLM returns both text AND tool calls.
         let mut all_text_parts: Vec<String> = Vec::new();
         let mut ui_protocol_retries = 0usize;
+        let mut tool_repair_budget = 2;
 
         // Dead loop detection: track recent tool call signatures (name + input hash).
         // If the same signature appears 3 times, the LLM is stuck.
@@ -424,7 +425,8 @@ impl Orchestrator {
                     messages.clone(),
                     tool_defs.clone(),
                     system.clone(),
-                    Some(session_id),
+                    &mut tool_repair_budget,
+                    Some(&self.cancelled),
                 )
                 .await
             {
@@ -451,7 +453,8 @@ impl Orchestrator {
                                 retry_messages,
                                 tool_defs.clone(),
                                 system.clone(),
-                                Some(session_id),
+                                &mut tool_repair_budget,
+                                Some(&self.cancelled),
                             )
                             .await?
                     } else {
@@ -1416,7 +1419,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn mistral_reasoning_still_uses_the_approval_gate() {
+    async fn mistral_repaired_reasoning_call_still_uses_the_approval_gate() {
         use wiremock::{matchers::{body_string_contains, path}, Mock, MockServer, ResponseTemplate};
         let server = MockServer::start().await;
         let response = |reason, message| json!({
@@ -1425,6 +1428,13 @@ mod tests {
             "usage":{"prompt_tokens":10,"completion_tokens":5}
         });
         Mock::given(path("/v1/chat/completions"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response("tool_calls", json!({
+                "role":"assistant","content":null,
+                "tool_calls":[{"id":"Invalid01","function":{"name":"test_approval","arguments":"[]"}}]
+            }))))
+            .up_to_n_times(1).expect(1).mount(&server).await;
+        Mock::given(path("/v1/chat/completions"))
+            .and(body_string_contains("Regenerate your response"))
             .respond_with(ResponseTemplate::new(200).set_body_json(response("tool_calls", json!({
                 "role":"assistant","content":[{"type":"thinking","thinking":[{"type":"text","text":"opaque continuation"}]}],
                 "tool_calls":[{"id":"Abc123xYZ","type":"function","function":{"name":"test_approval","arguments":"{}"}}]

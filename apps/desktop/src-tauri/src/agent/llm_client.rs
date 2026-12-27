@@ -295,7 +295,13 @@ fn contains_key(value: &Value, key: &str) -> bool {
 // Validate the schema constraints used in Noah's tool definitions. Domain and
 // safety checks still run in the orchestrator and tools.
 fn schema_matches(value: &Value, schema: &Value) -> bool {
-    let type_matches = match schema["type"].as_str() {
+    schema_violation(value, schema, "$").is_none()
+}
+
+fn schema_violation(value: &Value, schema: &Value, path: &str) -> Option<String> {
+    let violation = |rule: &str| Some(format!("{path}: {rule}"));
+    let expected = schema["type"].as_str();
+    let matches_type = match expected {
         Some("object") => value.is_object(),
         Some("array") => value.is_array(),
         Some("string") => value.is_string(),
@@ -305,48 +311,67 @@ fn schema_matches(value: &Value, schema: &Value) -> bool {
         None => true,
         Some(_) => false,
     };
-    if !type_matches
-        || schema["enum"]
-            .as_array()
-            .is_some_and(|options| !options.contains(value))
-    {
-        return false;
+    if !matches_type {
+        let actual = match value {
+            Value::Null => "null",
+            Value::Bool(_) => "boolean",
+            Value::Number(_) if value.is_i64() || value.is_u64() => "integer",
+            Value::Number(_) => "number",
+            Value::String(_) => "string",
+            Value::Array(_) => "array",
+            Value::Object(_) => "object",
+        };
+        return violation(&format!("expected {}, received {actual}", expected.unwrap_or("value")));
+    }
+    if schema["enum"].as_array().is_some_and(|options| !options.contains(value)) {
+        return violation("use a literal from the schema enum");
     }
     if let Some(fields) = value.as_object() {
-        if schema["required"].as_array().is_some_and(|required| {
-            required
-                .iter()
-                .any(|name| !name.as_str().is_some_and(|name| fields.contains_key(name)))
-        }) {
-            return false;
+        for name in schema["required"].as_array().into_iter().flatten() {
+            match name.as_str() {
+                Some(name) if !fields.contains_key(name) => {
+                    return Some(format!("{path}.{name}: required field is missing"));
+                }
+                None => return violation("invalid required field definition"),
+                _ => {}
+            }
         }
-        return fields
-            .iter()
-            .all(|(name, value)| match schema["properties"].get(name) {
-                Some(property) => schema_matches(value, property),
-                None => schema["additionalProperties"] != false,
-            });
+        for (name, value) in fields {
+            if let Some(property) = schema["properties"].get(name) {
+                if let Some(issue) = schema_violation(value, property, &format!("{path}.{name}")) {
+                    return Some(issue);
+                }
+            } else if schema["additionalProperties"] == false {
+                // Unexpected names are model output and may contain private data.
+                return violation("remove fields not declared in the schema");
+            }
+        }
     }
     if let Some(items) = value.as_array() {
-        return length_matches(items.len(), schema, "minItems", "maxItems")
-            && (schema["items"].is_null()
-                || items
-                    .iter()
-                    .all(|item| schema_matches(item, &schema["items"])));
+        if let Some(bound) = bound_violation(items.len() as f64, schema, "minItems", "maxItems") {
+            return violation(&bound);
+        }
+        if !schema["items"].is_null() {
+            for (index, item) in items.iter().enumerate() {
+                if let Some(issue) = schema_violation(item, &schema["items"], &format!("{path}[{index}]")) {
+                    return Some(issue);
+                }
+            }
+        }
     }
-    if let Some(text) = value.as_str() {
-        return length_matches(text.chars().count(), schema, "minLength", "maxLength");
-    }
-    if let Some(number) = value.as_f64() {
-        return schema["minimum"].as_f64().is_none_or(|min| number >= min)
-            && schema["maximum"].as_f64().is_none_or(|max| number <= max);
-    }
-    true
+    let bound = if let Some(text) = value.as_str() {
+        bound_violation(text.chars().count() as f64, schema, "minLength", "maxLength")
+    } else {
+        value.as_f64().and_then(|n| bound_violation(n, schema, "minimum", "maximum"))
+    };
+    bound.and_then(|rule| violation(&rule))
 }
 
-fn length_matches(len: usize, schema: &Value, min: &str, max: &str) -> bool {
-    schema[min].as_u64().is_none_or(|bound| len as u64 >= bound)
-        && schema[max].as_u64().is_none_or(|bound| len as u64 <= bound)
+fn bound_violation(value: f64, schema: &Value, min: &str, max: &str) -> Option<String> {
+    if let Some(bound) = schema[min].as_f64().filter(|bound| value < *bound) {
+        return Some(format!("{min} is {bound}"));
+    }
+    schema[max].as_f64().filter(|bound| value > *bound).map(|bound| format!("{max} is {bound}"))
 }
 
 /// Strip markdown code fences (```json ... ```) from an LLM response.
@@ -790,37 +815,69 @@ impl LlmClient {
         messages: Vec<Message>,
         tools: Vec<ToolDef>,
         system: Vec<crate::agent::prompts::SystemBlock>,
-        _conversation_id: Option<&str>,
+        repair_budget: &mut u8,
+        cancelled: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Response> {
-        let body = ApiRequest {
-            model: effective_model(),
+        let mistral = self.provider() == Provider::Mistral;
+        let repair_enabled = mistral
+            && chat_completions::is_mistral_nano(self.preferences.model.as_deref())
+            && !tools.is_empty();
+        let initial_system_len = system.len();
+        let model = if self.provider() == Provider::Anthropic {
+            self.preferences.model.clone().unwrap_or_else(effective_model)
+        } else {
+            effective_model()
+        };
+        let mut body = ApiRequest {
+            model,
             max_tokens: MAX_TOKENS,
             system,
             messages,
             tools,
         };
-
-        self.request(body, true).await
+        let mut repairing = false;
+        loop {
+            let result = self.request_once(&body, true, repairing).await;
+            let Err(error) = &result else { return result };
+            let Some(rejection) = error.downcast_ref::<chat_completions::ToolArgumentsError>() else {
+                return result;
+            };
+            if let Some(debug) = self.mistral_debug.as_ref().filter(|_| mistral) {
+                debug.record_tool_rejection(rejection, repairing);
+            }
+            if !repair_enabled || *repair_budget == 0
+                || cancelled.is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst))
+            {
+                return result;
+            }
+            *repair_budget -= 1;
+            // Do not replay rejected output or execute any part of that response.
+            // Replace the previous correction so follow-ups don't accumulate tokens.
+            body.system.truncate(initial_system_len);
+            body.system.extend(system_text(&format!(
+                "Regenerate your response for the same task. Correct the arguments for {} ({}). Follow the original tool schema.",
+                rejection.tool, rejection.issue,
+            )));
+            repairing = true;
+        }
     }
 
-    async fn request(&self, mut body: ApiRequest, main: bool) -> Result<Response> {
+    async fn request(&self, body: ApiRequest, main: bool) -> Result<Response> {
+        self.request_once(&body, main, false).await
+    }
+
+    async fn request_once(&self, body: &ApiRequest, main: bool, repairing: bool) -> Result<Response> {
         let provider = self.provider();
         let model_override = self.preferences.model.as_deref().filter(|_| main);
         let thinking = main && self.preferences.reasoning;
         let mut requested_model = body.model.clone();
         let mut diagnostic_request = None;
         let builder = match &self.auth {
-            AuthMode::ApiKey(key) => {
-                if let Some(model) = model_override {
-                    body.model = model.to_string();
-                }
-                requested_model.clone_from(&body.model);
-                self.client
-                    .post(self.api_url())
-                    .header("anthropic-version", API_VERSION)
-                    .header("x-api-key", key)
-                    .json(&body)
-            }
+            AuthMode::ApiKey(key) => self.client
+                .post(self.api_url())
+                .header("anthropic-version", API_VERSION)
+                .header("x-api-key", key)
+                .json(body),
             AuthMode::OpenAi(key) | AuthMode::DeepSeek(key) | AuthMode::Mistral(key) => {
                 let payload = match provider {
                     Provider::DeepSeek | Provider::Mistral => {
@@ -832,7 +889,7 @@ impl LlmClient {
                         anyhow::ensure!(!key.is_empty(), "Set {env} and restart Noah.");
                         let mut payload = chat_completions::request_body(
                             provider,
-                            &body,
+                            body,
                             self.preferences.model.as_deref(),
                             thinking,
                             key,
@@ -848,7 +905,7 @@ impl LlmClient {
                     }
                     _ => {
                         anyhow::ensure!(!key.is_empty(), "Set OPENAI_API_KEY and restart Noah.");
-                        openai::request_body(&body, main, model_override, key)?
+                        openai::request_body(body, main, model_override, key)?
                     }
                 };
                 if let Some(model) = payload["model"].as_str() {
@@ -870,7 +927,7 @@ impl LlmClient {
                 debug.record(request, main, status, response);
             }
         };
-        let max_retries = match (provider, main) {
+        let max_retries = match (provider, main && !repairing) {
             (Provider::DeepSeek | Provider::Mistral, true) => 1,
             (_, true) => 3,
             _ => 0,
@@ -923,9 +980,9 @@ impl LlmClient {
                 record_debug(Some(status.as_u16()), &payload);
                 super::usage_meter::record(provider, &requested_model, &payload);
                 return match &self.auth {
-                    AuthMode::OpenAi(key) => openai::parse_response(payload, &body, key),
+                    AuthMode::OpenAi(key) => openai::parse_response(payload, body, key),
                     AuthMode::DeepSeek(key) | AuthMode::Mistral(key) => {
-                        chat_completions::parse_response(provider, payload, &body, thinking, key)
+                        chat_completions::parse_response(provider, payload, body, thinking, key)
                     }
                     AuthMode::ApiKey(_) => serde_json::from_value(payload)
                         .context("Failed to parse Anthropic API response"),

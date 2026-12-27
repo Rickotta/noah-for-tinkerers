@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 
 use super::{
-    contains_key, schema_matches, ApiRequest, ContentBlock, MessageContent, Provider,
+    contains_key, schema_violation, ApiRequest, ContentBlock, MessageContent, Provider,
     ReasoningReplay, Response, ResponseBlock, Usage,
 };
 
@@ -18,12 +18,16 @@ pub(super) fn request_body(
     thinking: bool,
     key: &str,
 ) -> Result<Value> {
-    let instructions = body
+    let mut instructions = body
         .system
         .iter()
         .map(|block| block.text.as_str())
         .collect::<Vec<_>>()
         .join("\n\n");
+    let nano_tools = provider == Provider::Mistral && is_mistral_nano(model) && !body.tools.is_empty();
+    if nano_tools {
+        instructions.push_str("\n\nTool arguments must be a JSON object matching the schema. Include required fields, omit unused optional fields, and use the exact JSON types and enum values. Keep technical keys in their original language.");
+    }
     let mut messages = vec![json!({"role": "system", "content": redact(&instructions, key)})];
 
     // A resumed session or a manual provider/mode switch may have no DeepSeek
@@ -193,6 +197,9 @@ pub(super) fn request_body(
                 let mut function = json!({
                     "name":tool.name, "description":tool.description, "parameters":tool.input_schema
                 });
+                if nano_tools && tool.input_schema["properties"].as_object().is_some_and(|fields| fields.is_empty()) {
+                    function["description"] = json!(format!("{} Call with {{}}.", tool.description));
+                }
                 if provider == Provider::Mistral {
                     function["strict"] = json!(false);
                 }
@@ -270,6 +277,7 @@ struct Call {
 #[derive(Deserialize)]
 struct Function {
     name: String,
+    #[serde(default)]
     arguments: Value,
 }
 
@@ -291,6 +299,24 @@ struct InputTokens {
 struct OutputTokens {
     reasoning_tokens: Option<u32>,
 }
+
+pub(super) fn is_mistral_nano(model: Option<&str>) -> bool {
+    matches!(model, None | Some("mistral-5-nano" | "mistral-5-0-nano"))
+}
+
+#[derive(Debug)]
+pub(super) struct ToolArgumentsError {
+    pub(super) tool: String,
+    pub(super) issue: String,
+}
+
+impl std::fmt::Display for ToolArgumentsError {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "The tool arguments do not match the tool schema ({}, {}).", self.tool, self.issue)
+    }
+}
+
+impl std::error::Error for ToolArgumentsError {}
 
 pub(super) fn parse_response(
     provider: Provider,
@@ -389,18 +415,20 @@ pub(super) fn parse_response(
             .iter()
             .find(|tool| tool.name == call.function.name)
             .context("The model requested an unavailable tool")?;
+        let reject_arguments = |issue: String| ToolArgumentsError { tool: tool.name.clone(), issue };
         let input = match call.function.arguments {
             Value::String(arguments) => serde_json::from_str(&arguments)
-                .map_err(|_| anyhow::anyhow!("Invalid chat completion tool arguments"))?,
+                .map_err(|_| reject_arguments("$: arguments must encode a valid JSON object".into()))?,
             object @ Value::Object(_) if provider == Provider::Mistral => object,
-            _ => bail!("Invalid chat completion tool arguments"),
+            _ => return Err(reject_arguments("$: expected a JSON object or serialized JSON object".into()).into()),
         };
-        ensure!(
-            input.is_object()
-                && schema_matches(&input, &tool.input_schema)
-                && !contains_key(&input, key),
-            "The tool arguments do not match the tool schema"
-        );
+        ensure!(!contains_key(&input, key), "The chat provider returned sensitive credential data");
+        if !input.is_object() {
+            return Err(reject_arguments("$: expected a JSON object".into()).into());
+        }
+        if let Some(issue) = schema_violation(&input, &tool.input_schema, "$") {
+            return Err(reject_arguments(issue).into());
+        }
         content.push(ResponseBlock::ToolUse {
             id: call.id,
             name: call.function.name,
@@ -641,7 +669,7 @@ mod tests {
             .await;
         let body = body();
         let error = client
-            .send_message(body.messages, body.tools, body.system, None)
+            .send_message(body.messages, body.tools, body.system, &mut 2, None)
             .await
             .unwrap_err()
             .to_string();
@@ -664,7 +692,7 @@ mod tests {
             .and(path("/v1/chat/completions"))
             .respond_with(|request: &Request| {
                 let payload: Value = request.body_json().unwrap();
-                assert_eq!(payload["messages"][0]["content"], "private system context");
+                assert!(payload["messages"][0]["content"].as_str().unwrap().starts_with("private system context"));
                 ResponseTemplate::new(400).set_body_json(json!({
                     "error":{"message":"private vendor response","code":511}
                 }))
@@ -673,7 +701,7 @@ mod tests {
             .mount(&server)
             .await;
         let error = client
-            .send_message(body.messages, body.tools.clone(), system_text("private system context"), None)
+            .send_message(body.messages, body.tools.clone(), system_text("private system context"), &mut 2, None)
             .await
             .unwrap_err()
             .to_string();
@@ -702,6 +730,84 @@ mod tests {
             Some("reasoning_effort — the selected model does not support this option"),
         );
         assert!(super::mistral_error_detail(&json!({"message": "a private value"})).is_none());
+    }
+
+    #[tokio::test]
+    async fn nano_repairs_invalid_arguments_without_replaying_them_and_shares_the_turn_budget() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let server = MockServer::start().await;
+        let mut client = LlmClient::with_test_auth(AuthMode::Mistral(KEY.into()), server.uri());
+        let directory = tempfile::tempdir().unwrap();
+        client.enable_mistral_debug(directory.path().to_path_buf(), body().tools);
+        let sequence = AtomicUsize::new(0);
+        Mock::given(method("POST")).and(path("/v1/chat/completions"))
+            .respond_with(move |request: &Request| {
+                let payload: Value = request.body_json().unwrap();
+                assert_eq!(payload["model"], "mistral-5-nano");
+                assert_eq!(payload["messages"].as_array().unwrap().len(), 2);
+                let system = payload["messages"][0]["content"].as_str().unwrap();
+                assert!(!payload.to_string().contains("private echo"));
+                assert!(system.matches("Regenerate your response").count() <= 1);
+                let index = sequence.fetch_add(1, Ordering::SeqCst);
+                let arguments = match index {
+                    0 => {
+                        assert!(!system.contains("Regenerate your response"));
+                        json!({"name": ["private echo"]})
+                    }
+                    1 => {
+                        assert!(system.contains("$.name: expected string, received array"));
+                        json!("{}")
+                    }
+                    2 => {
+                        assert!(system.contains("$.name: required field is missing"));
+                        assert!(!system.contains("received array"));
+                        json!("{\"name\":\"disk\"}")
+                    }
+                    _ => {
+                        assert!(!system.contains("Regenerate your response"));
+                        json!({"name": null})
+                    }
+                };
+                ResponseTemplate::new(200).set_body_json(completion("tool_calls", json!({
+                    "role":"assistant", "content":"",
+                    "tool_calls":[{"id":"Abc123xYZ","function":{"name":"test_disk","arguments":arguments}}]
+                })))
+            }).expect(4).mount(&server).await;
+        let mut budget = 2;
+        let initial = body();
+        let reply = client.send_message(initial.messages, initial.tools, initial.system, &mut budget, None)
+            .await.unwrap();
+        assert_eq!(budget, 0);
+        assert!(matches!(&reply.content[0], ResponseBlock::ToolUse { input, .. } if input["name"] == "disk"));
+        let retry = body();
+        let error = client.send_message(retry.messages, retry.tools, retry.system, &mut budget, None)
+            .await.unwrap_err();
+        assert!(error.to_string().contains("$.name: expected string, received null"));
+        let report = std::fs::read_to_string(directory.path().join("mistral-tool-rejection.json")).unwrap();
+        assert!(report.contains("received null"));
+        assert!(!report.contains("private echo"));
+    }
+
+    #[tokio::test]
+    async fn flash_preserves_the_original_tool_flow_and_does_not_retry_invalid_calls() {
+        let server = MockServer::start().await;
+        let mut client = LlmClient::with_test_auth(AuthMode::Mistral(KEY.into()), server.uri());
+        client.set_model_preferences(ModelPreferences { model: Some("mistral-5-flash".into()), reasoning: false });
+        Mock::given(method("POST")).respond_with(|request: &Request| {
+            let payload: Value = request.body_json().unwrap();
+            assert_eq!(payload["model"], "mistral-5-flash");
+            assert_eq!(payload["messages"][0]["content"], "Stable instructions");
+            ResponseTemplate::new(200).set_body_json(completion("tool_calls", json!({
+                "role":"assistant","content":"","tool_calls":[call("Abc123xYZ","test_disk","{}")]
+            })))
+        }).expect(1).mount(&server).await;
+        let body = body();
+        let mut budget = 2;
+        let error = client.send_message(body.messages, body.tools, body.system, &mut budget, None)
+            .await.unwrap_err();
+        assert!(error.to_string().contains("required field is missing"));
+        assert_eq!(budget, 2);
     }
 
     #[test]
@@ -867,7 +973,7 @@ mod tests {
         let body = body();
         assert_eq!(
             client
-                .send_message(body.messages, body.tools, body.system, None)
+                .send_message(body.messages, body.tools, body.system, &mut 2, None)
                 .await
                 .unwrap()
                 .usage
@@ -889,7 +995,7 @@ mod tests {
             .await;
         let body = body();
         let error = client
-            .send_message(body.messages, body.tools, body.system, None)
+            .send_message(body.messages, body.tools, body.system, &mut 2, None)
             .await
             .unwrap_err();
         assert!(error.to_string().starts_with("Context limit exceeded:"));
@@ -1016,7 +1122,7 @@ mod tests {
             .await;
         let body = body();
         let error = client
-            .send_message(body.messages, body.tools, body.system, None)
+            .send_message(body.messages, body.tools, body.system, &mut 2, None)
             .await
             .unwrap_err()
             .to_string();
@@ -1110,7 +1216,7 @@ mod tests {
         let body = body();
         assert_eq!(
             client
-                .send_message(body.messages, body.tools, body.system, None)
+                .send_message(body.messages, body.tools, body.system, &mut 2, None)
                 .await
                 .unwrap()
                 .usage

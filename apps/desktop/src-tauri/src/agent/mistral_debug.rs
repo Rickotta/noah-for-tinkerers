@@ -62,6 +62,16 @@ impl MistralDebug {
         self.write(file, &report(request, status, response));
     }
 
+    pub(super) fn record_tool_rejection(&self, rejection: &chat_completions::ToolArgumentsError, repairing: bool) {
+        let file = if repairing { "mistral-tool-repair-rejection.json" } else { "mistral-tool-rejection.json" };
+        self.write(file, &json!({
+            "build_commit": option_env!("NOAH_BUILD_COMMIT"),
+            "tool": rejection.tool,
+            "issue": rejection.issue,
+            "during_repair": repairing,
+        }));
+    }
+
     fn write(&self, file: &str, data: &Value) {
         let Ok(_guard) = self.write_lock.lock() else {
             return;

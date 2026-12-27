@@ -479,7 +479,7 @@ mod tests {
         let body = chat_request();
         assert_eq!(
             client
-                .send_message(body.messages, body.tools, body.system, None)
+                .send_message(body.messages, body.tools, body.system, &mut 2, None)
                 .await
                 .unwrap()
                 .usage
@@ -557,7 +557,7 @@ mod tests {
             .await;
         let body = chat_request();
         let error = client
-            .send_message(body.messages, body.tools, body.system, None)
+            .send_message(body.messages, body.tools, body.system, &mut 2, None)
             .await
             .unwrap_err();
         assert_eq!(error.to_string(), "OpenAI did not complete the response");
