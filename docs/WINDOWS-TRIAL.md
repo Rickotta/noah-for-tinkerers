@@ -1,6 +1,6 @@
 # Noah Trial for Windows x64
 
-Download the installer and `SHA256SUMS.txt` from the [Windows trial prerelease for your build](https://github.com/Rickotta/noah-for-tinkerers/releases).
+Download the installer and `SHA256SUMS.txt` from the [Windows diagnostic prerelease](https://github.com/Rickotta/noah-for-tinkerers/releases/tag/windows-trial-cb6506b93903).
 Run this command in the download directory and compare the hash with the entry for the installer:
 
 ```powershell
@@ -112,7 +112,7 @@ local. Close Noah and delete the files when finished.
 
 ### Reproduce against the official API
 
-Use [test-mistral.ps1](../scripts/test-mistral.ps1) from a trusted copy of the
+Use [test-mistral.ps1](https://raw.githubusercontent.com/Rickotta/noah-for-tinkerers/cb6506b939038e92c2c86034b3250e3cb5e9f21f/scripts/test-mistral.ps1) from a trusted copy of the
 fork. First run the script without `-Live` to print the sequence without
 contacting the API. It finds the synthetic fixture in the default trial
 data directory. Use `-Fixture` to point to a different location. Use only a
@@ -142,3 +142,22 @@ where the real request diverges. Do not send the key, local logs or the raw
 API response. An end-to-end live test on Windows is still required.
 
 The unsigned installer includes the offline Microsoft WebView2 runtime.
+
+## Verification for build `cb6506b`
+
+- 66 focused Rust tests and 18 focused frontend tests passed. TypeScript
+  checking and the production frontend build passed.
+- The full Rust suite reported 264 passed and two pre-existing playbook
+  failures, `test_builtin_playbooks_not_stale` and
+  `test_reload_picks_up_new_playbooks`.
+- Local HTTP mocks covered the PowerShell plan, staged requests, rejection
+  isolation, credential redaction and synthetic tool-result replay. The
+  Windows runner passed its offline script check and built the installer.
+  [Windows build log](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52113755346)
+- The published installer matched SHA-256
+  `298dbaab3e0f64210d6c550e1c78c005690abfa93fa893fd1003ed174db94054`.
+  Its unsigned NSIS payload contains the x64 Noah executable with commit
+  `cb6506b939038e92c2c86034b3250e3cb5e9f21f` and the full offline WebView2 installer.
+- No live Mistral requests were made during these checks. The first-message
+  HTTP 400 and live compatibility of the Windows tool catalog still require
+  a test with a Mistral key.
