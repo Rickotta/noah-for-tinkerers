@@ -1,6 +1,6 @@
 # Noah Trial for Windows x64
 
-Download the installer and `SHA256SUMS.txt` from the [Windows diagnostic prerelease](https://github.com/Rickotta/noah-for-tinkerers/releases/tag/windows-trial-cb6506b93903).
+Download the installer and `SHA256SUMS.txt` from the [Windows trial prereleases](https://github.com/Rickotta/noah-for-tinkerers/releases).
 Run this command in the download directory and compare the hash with the entry for the installer:
 
 ```powershell
@@ -81,13 +81,44 @@ visible and that session history is recorded. Then separately verify an
 approved reversible change and a denied change. Confirm the denied change
 did not run. Live calls may incur charges.
 
+## Nano tool-argument diagnostics
+
+In live Windows testing, Flash worked and Nano returned a local tool-schema
+error after the prompt “My pc is slow”. This error occurs after Mistral
+returns a completion. The previous build collapsed different schema
+violations into one message, so the exact rejected field from that session
+is unavailable.
+
+Nano now gets explicit JSON argument instructions and requests a fresh
+response for the same task after a recoverable argument rejection. It makes
+at most two correction requests per intervention. Rejected calls and model
+output are discarded, and the next response goes through the same schema,
+tool and approval checks. No alternative model is selected automatically.
+
+To reproduce, enable local debug as described below, select Mistral 5 Nano,
+open a fresh chat and enter “My pc is slow”. If Nano emits invalid arguments,
+the local `mistral-tool-rejection.json` contains the tool and the first failed
+schema rule, without the argument values. A failed correction writes to
+`mistral-tool-repair-rejection.json`. Share just the tool and the rule if you
+report a live recurrence.
+
+## Language
+
+New profiles start in Italian. Choose **English** (or another existing
+language) in **Impostazioni → Lingua**. A saved language choice remains in
+effect and applies on the next assistant turn, including resumed chats.
+The interface and the live diagnostic guidance follow the selected language.
+The offline Knowledge viewer includes Italian renderings of the bundled
+Windows printing and Windows Update procedures. Other reference documents
+retain their source text.
+
 ## Mistral 400 diagnostics
 
 The direct PowerShell request to Nano succeeded during the Windows trial.
 The build from `daa6132` still returned HTTP 400 on the first chat message.
-There is no confirmed cause yet. The diagnostic build uses the same
-production request and adds local reporting. Settings shows the active model
-ID and the full source commit.
+The exact cause of that historical HTTP 400 was not captured. The debug
+mode records safe request metadata and the vendor response structure.
+Settings shows the active model ID and the full source commit.
 
 ### Enable local debug and export the synthetic fixture
 

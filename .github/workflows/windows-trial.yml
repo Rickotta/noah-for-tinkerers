@@ -1,4 +1,4 @@
-name: Windows Mistral trial
+name: Windows Noah trial
 
 on:
   push:
@@ -35,7 +35,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @noah/desktop exec tsc --noEmit
-      - run: pnpm --filter @noah/desktop test src/components/SettingsPanel.test.tsx src/lib/tauri-commands.test.ts
+      - run: pnpm --filter @noah/desktop test src/components/SettingsPanel.test.tsx src/lib/tauri-commands.test.ts src/i18n/index.test.ts
       - name: Check diagnostic script without API calls
         shell: powershell
         run: |
