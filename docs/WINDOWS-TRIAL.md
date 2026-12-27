@@ -100,5 +100,12 @@ Using a live provider still requires network access.
   TypeScript checking and the production frontend build also succeeded.
 - Request-contract checks and local HTTP mocks covered the initial Nano
   payload, Flash selection, tool calls and redacted validation details.
-- A live Windows test is still needed for the first Nano and Flash requests
-  and a tool round trip, including the optional reasoning setting.
+- The [GitHub Windows runner](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52108050180)
+  passed the frontend checks and built the native x64 NSIS installer from
+  commit `daa6132`.
+- We downloaded the prerelease, matched the SHA-256 checksum and verified
+  the unsigned NSIS payload contains both the x64 Noah executable and the
+  full Microsoft WebView2 Runtime Installer.
+- A live Windows test is still needed for the first Nano and Flash requests,
+  a tool round trip with optional reasoning, and installation on an offline
+  Windows VM where WebView2 is absent.
