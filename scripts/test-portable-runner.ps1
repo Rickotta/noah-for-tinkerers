@@ -71,6 +71,7 @@ if ($Mode -eq 'Prepare') {
     return
 }
 if (!$CpuZExecutable) { throw 'Supply the official portable CPU-Z x64 executable with -CpuZExecutable.' }
+if (!(Test-Path -LiteralPath $harness -PathType Leaf)) { throw 'The Windows lab harness was not built.' }
 $exe = Get-Item -LiteralPath $CpuZExecutable
 $sig = Get-AuthenticodeSignature -LiteralPath $exe.FullName
 if ($exe.Name -ine 'cpuz_x64.exe' -or $sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '(?i)(^|,\s*)(CN|O)\s*=\s*CPUID(\s*,|$)') {
