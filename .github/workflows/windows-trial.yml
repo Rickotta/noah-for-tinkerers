@@ -53,11 +53,13 @@ jobs:
           }
       - run: pnpm --filter @noah/desktop exec vite build
       - name: Test native catalog, process and credential handling
-        run: ./scripts/test-portable-runner.ps1
+        run: ./scripts/test-portable-runner.ps1 -Fixture (Join-Path $env:RUNNER_TEMP "NoahDiagnosticFixtures")
       - name: Build unsigned installer
         env:
           NOAH_BUILD_COMMIT: ${{ github.sha }}
         run: pnpm --filter @noah/desktop tauri build --target x86_64-pc-windows-msvc --bundles nsis --no-sign --ci
+      - name: Qualify the UAC worker on the built executable
+        run: ./scripts/test-diagnostic-uac.ps1 -Application target/x86_64-pc-windows-msvc/release/noah-desktop.exe -Fixture (Join-Path $env:RUNNER_TEMP "NoahDiagnosticFixtures")
       - name: Package portable Windows x64 with official Fixed Version runtime
         run: |
           ./scripts/package-portable.ps1 -Executable target/x86_64-pc-windows-msvc/release/noah-desktop.exe -OutputZip Noah-Portable-Windows-x64.zip -SmokeTest

@@ -9,19 +9,43 @@ static int run(int argc, wchar_t **argv) {
     if (GetEnvironmentVariableW(L"NOAH_TEST_SECRET", NULL, 0) ||
         GetEnvironmentVariableW(L"MISTRAL_API_KEY", NULL, 0)) return 4;
     if (argc == 2 && !wcscmp(argv[1], L"sleep")) { Sleep(60000); return 0; }
-    if (argc == 2 && !wcscmp(argv[1], L"tree")) {
+    if (argc == 2 && !wcscmp(argv[1], L"delayed")) {
+        Sleep(350);
+        DWORD written;
+        WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), "delayed child", 13, &written, NULL);
+        return 0;
+    }
+    if (argc == 2 && !wcscmp(argv[1], L"spam")) {
+        static char payload[4096];
+        DWORD written;
+        for (int i = 0; i < 80; ++i) {
+            if (!WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), payload, sizeof(payload), &written, NULL)) return 16;
+        }
+        Sleep(100);
+        return 0;
+    }
+    if (argc == 2 && (!wcscmp(argv[1], L"tree") || !wcscmp(argv[1], L"launcher"))) {
         wchar_t image[MAX_PATH];
-        wchar_t command[] = L"probe.exe sleep";
+        BOOL launcher = !wcscmp(argv[1], L"launcher");
+        wchar_t detached[] = L"probe.exe delayed";
+        wchar_t sleeper[] = L"probe.exe sleep";
+        LPWSTR command = launcher ? detached : sleeper;
         STARTUPINFOW startup = { 0 };
         PROCESS_INFORMATION process = { 0 };
         startup.cb = sizeof(startup);
+        if (launcher) {
+            startup.dwFlags = STARTF_USESTDHANDLES;
+            startup.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+            startup.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+            startup.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+        }
         if (!GetModuleFileNameW(NULL, image, MAX_PATH) ||
-            !CreateProcessW(image, command, NULL, NULL, FALSE, CREATE_NO_WINDOW, NULL, NULL, &startup, &process)) return 5;
-        printf("%lu\n%lu\n", GetCurrentProcessId(), process.dwProcessId);
+            !CreateProcessW(image, command, NULL, NULL, launcher, CREATE_NO_WINDOW, NULL, NULL, &startup, &process)) return 5;
+        if (!launcher) printf("%lu\n%lu\n", GetCurrentProcessId(), process.dwProcessId);
         fflush(stdout);
         CloseHandle(process.hThread);
         CloseHandle(process.hProcess);
-        Sleep(60000);
+        if (!launcher) Sleep(60000);
         return 0;
     }
     if (argc != 3 || wcscmp(argv[1], L"arg with space") ||
