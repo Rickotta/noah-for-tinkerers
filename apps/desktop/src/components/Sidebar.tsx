@@ -1,3 +1,4 @@
+import { isWindows } from "../lib/platform";
 import { useState, useEffect, useCallback, useRef } from "react";
 import { Check } from "lucide-react";
 import { useSessionStore } from "../stores/sessionStore";
@@ -388,7 +389,7 @@ export function Sidebar({ session, portable = false }: SidebarProps) {
   // install lives in SettingsPanel.AboutCard — this is just the
   // discoverability cue.
 
-  const portableButton = portable && (
+  const portableButton = (portable || isWindows) && (
     <button className="px-2 py-2 text-caption text-left text-text-secondary" onClick={() => setActiveView("diagnostics")}>
       {t("portable.title")}
     </button>

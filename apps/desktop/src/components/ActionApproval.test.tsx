@@ -26,7 +26,7 @@ it("requires a dedicated approval for a confined external diagnostic", async () 
     },
   });
   render(<ActionApproval />);
-  expect(screen.getByText("Run CPU-Z in isolation to read the core and thread counts?")).toBeTruthy();
+  expect(screen.getByText("Allow Noah to launch this diagnostic program on Windows?")).toBeTruthy();
   expect(screen.queryByText("Text supplied by the model")).toBeNull();
   expect(screen.queryByRole("button", { name: "Approve all" })).toBeNull();
   expect(invoke).not.toHaveBeenCalled();

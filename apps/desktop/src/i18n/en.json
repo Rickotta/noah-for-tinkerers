@@ -299,7 +299,10 @@
     "scanFooter": "Scan results are used by Noah to give faster, more accurate advice when you ask about disk space, performance, or system health. Data stays on your device."
   },
   "approval": {
-    "externalDiagnosticReason": "Run CPU-Z in isolation to read the core and thread counts?",
+    "externalDiagnosticReason": "Allow Noah to launch this diagnostic program on Windows?",
+    "externalImportReason": "Allow Noah to extract this archive into Tools?",
+    "elevatedDiagnostic": "This profile requests administrator permissions.",
+    "destructiveDiagnostic": "This profile can change or delete data.",
     "title": "Can Noah do this?",
     "defaultReason": "Noah needs your OK to continue.",
     "deny": "No thanks",
@@ -501,7 +504,7 @@
   ],
   "portable": {
     "title": "Diagnostic tools",
-    "description": "Use built-in diagnostics and import selected metrics from tools you run yourself.",
+    "description": "Browse, import and review diagnostic programs in Tools.",
     "back": "Back",
     "working": "Working…",
     "refresh": "Refresh catalog",

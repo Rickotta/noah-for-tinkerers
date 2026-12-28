@@ -134,8 +134,8 @@ function MainApp({ portable }: { portable: boolean }) {
         {/* Only the main content area zooms — title bar & sidebar stay fixed */}
         <div className="flex flex-col flex-1 min-w-0 origin-top-left" style={{ zoom }}>
           <SessionSummary />
-          {portable && activeView === "diagnostics" ? (
-            <PortableTools onClose={() => useSessionStore.getState().setActiveView("chat")} />
+          {activeView === "diagnostics" ? (
+            <PortableTools portable={portable} onClose={() => useSessionStore.getState().setActiveView("chat")} />
           ) : !portable && activeView === "knowledge" ? (
             <KnowledgeView onNewKnowledge={async () => {
               useSessionStore.getState().setActiveView("chat");

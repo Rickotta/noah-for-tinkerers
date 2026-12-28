@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { useLocale } from "../i18n";
 import * as commands from "../lib/tauri-commands";
 
-export function PortableTools({ onClose }: { onClose: () => void }) {
+export function PortableTools({ onClose, portable = true }: { onClose: () => void; portable?: boolean }) {
   const { t, locale } = useLocale();
   const [info, setInfo] = useState<commands.PortableInfo | null>(null);
   const [catalog, setCatalog] = useState<commands.PortableCatalog | null>(null);
@@ -18,7 +18,7 @@ export function PortableTools({ onClose }: { onClose: () => void }) {
     setBusy(true);
     setError(false);
     try {
-      const [nextInfo, nextCatalog] = await Promise.all([commands.portableInfo(), commands.portableCatalog()]);
+      const [nextInfo, nextCatalog] = await Promise.all([portable ? commands.portableInfo() : Promise.resolve(null), commands.portableCatalog()]);
       setInfo(nextInfo);
       setCatalog(nextCatalog);
     } catch {
@@ -28,7 +28,18 @@ export function PortableTools({ onClose }: { onClose: () => void }) {
     }
   }
 
-  useEffect(() => { void refresh(); }, []);
+  useEffect(() => {
+    void refresh();
+    const updateCatalog = () => {
+      if (window.document.visibilityState === "visible") commands.portableCatalog().then(setCatalog).catch(() => undefined);
+    };
+    const timer = window.setInterval(updateCatalog, 15000);
+    window.addEventListener("focus", updateCatalog);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", updateCatalog);
+    };
+  }, []);
 
   async function open(id?: string) {
     setBusy(true);

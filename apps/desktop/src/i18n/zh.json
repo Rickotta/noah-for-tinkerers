@@ -162,7 +162,10 @@
     "scanFooter": "扫描结果帮助 Noah 在你询问磁盘空间、性能或系统健康状况时提供更快、更准确的建议。数据保留在你的设备上。"
   },
   "approval": {
-    "externalDiagnosticReason": "是否在隔离环境中运行 CPU-Z 以获取核心数和线程数？",
+    "externalDiagnosticReason": "是否允许 Noah 在 Windows 上运行此诊断程序？",
+    "externalImportReason": "是否允许 Noah 将此压缩包解压到 Tools？",
+    "elevatedDiagnostic": "此配置需要管理员权限。",
+    "destructiveDiagnostic": "此配置可能修改或删除数据。",
     "title": "Noah 可以执行这个操作吗？",
     "defaultReason": "Noah 需要你的确认才能继续。",
     "deny": "不用了",

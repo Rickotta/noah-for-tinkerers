@@ -289,7 +289,10 @@
     "scanFooter": "Noah usa i risultati per darti risposte più rapide e precise su spazio, prestazioni e stato del sistema. I dati restano sul dispositivo."
   },
   "approval": {
-    "externalDiagnosticReason": "Eseguire CPU-Z in isolamento per rilevare il numero di core e thread?",
+    "externalDiagnosticReason": "Autorizzi Noah ad avviare questo programma diagnostico su Windows?",
+    "externalImportReason": "Autorizzi Noah a estrarre questo archivio in Tools?",
+    "elevatedDiagnostic": "Il profilo richiede i privilegi di amministratore.",
+    "destructiveDiagnostic": "Il profilo può modificare o cancellare dati.",
     "title": "Autorizzi Noah a procedere?",
     "defaultReason": "Noah ha bisogno della tua approvazione per continuare.",
     "deny": "No, grazie",
@@ -501,7 +504,7 @@
   ],
   "portable": {
     "title": "Strumenti diagnostici",
-    "description": "Usa la diagnostica integrata e importa i dati essenziali degli strumenti che esegui manualmente.",
+    "description": "Consulta, importa e verifica i programmi diagnostici in Tools.",
     "back": "Indietro",
     "working": "Operazione in corso…",
     "refresh": "Aggiorna catalogo",

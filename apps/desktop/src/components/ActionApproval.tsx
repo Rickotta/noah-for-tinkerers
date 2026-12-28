@@ -9,7 +9,7 @@ import { useLocale } from "../i18n";
 export function ActionApproval() {
   const { t } = useLocale();
   const pendingApproval = useSessionStore((s) => s.pendingApproval);
-  const needsManualApproval = pendingApproval?.tool_name === "external_tool_run";
+  const needsManualApproval = pendingApproval?.tool_name === "external_tool_run" || pendingApproval?.tool_name === "external_tool_import";
   const setPendingApproval = useSessionStore((s) => s.setPendingApproval);
   const autoConfirm = useSessionStore((s) => s.autoConfirm);
   const setAutoConfirm = useSessionStore((s) => s.setAutoConfirm);
@@ -109,8 +109,11 @@ export function ActionApproval() {
   if (!pendingApproval || (autoConfirm && !needsManualApproval)) return null;
 
   const reason = needsManualApproval
-    ? t("approval.externalDiagnosticReason")
+    ? t(pendingApproval.tool_name === "external_tool_import" ? "approval.externalImportReason" : "approval.externalDiagnosticReason")
     : pendingApproval.reason || t("approval.defaultReason");
+
+  const parameters = pendingApproval.parameters;
+  const profile = parameters.profile as { args?: unknown; elevated?: boolean; destructive?: boolean } | undefined;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-bg-overlay backdrop-blur-sm animate-fade-in">
@@ -146,6 +149,15 @@ export function ActionApproval() {
           <p className="text-sm text-text-primary leading-relaxed">
             {reason}
           </p>
+          {needsManualApproval && typeof parameters.path === "string" && (
+            <div className="mt-2 text-caption break-all">
+              <code>{parameters.path}</code>
+              {typeof parameters.sha256 === "string" && <div><code>SHA-256 {parameters.sha256}</code></div>}
+              {Array.isArray(profile?.args) && profile.args.length > 0 && <div><code>{JSON.stringify(profile.args)}</code></div>}
+              {profile?.elevated && <p>{t("approval.elevatedDiagnostic")}</p>}
+              {profile?.destructive && <p>{t("approval.destructiveDiagnostic")}</p>}
+            </div>
+          )}
         </div>
 
         {/* Actions — three buttons */}
