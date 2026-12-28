@@ -993,6 +993,18 @@ mod tests {
                 rusqlite::Connection::open_in_memory().unwrap(),
             )),
         };
+        let run_stale_plan = |parameters: &Value| {
+            let plan = serde_json::from_value(parameters.clone()).unwrap();
+            run_capture(
+                &tools,
+                &runner.reports,
+                &plan,
+                "sample",
+                &AtomicBool::new(false),
+            )
+            .unwrap()
+            .data
+        };
         let first = runner.prepare_execution(&input).await.unwrap().unwrap();
         assert_eq!(first.parameters["profile"]["args"], json!([]));
         assert!(!first.previously_approved);
@@ -1011,7 +1023,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            runner.execute(&first.parameters).await.unwrap().data["status"],
+            run_stale_plan(&first.parameters)["status"],
             "identity_invalid"
         );
         let second = runner.prepare_execution(&input).await.unwrap().unwrap();
@@ -1019,7 +1031,7 @@ mod tests {
         runner.record_approval(&second.parameters).await.unwrap();
         fs::write(tools.join("Nested/diagnostic.exe"), b"version 2").unwrap();
         assert_eq!(
-            runner.execute(&second.parameters).await.unwrap().data["status"],
+            run_stale_plan(&second.parameters)["status"],
             "identity_invalid"
         );
         let third = runner.prepare_execution(&input).await.unwrap().unwrap();
