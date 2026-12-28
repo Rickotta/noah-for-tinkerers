@@ -34,6 +34,7 @@ private repo; don't reintroduce billing/paywall/account code here.)
 ## Windows Portable
 - Keep the installed and USB distributions on the same Tauri binary and frontend. Select portable mode before WebView initialization.
 - Keep per-intervention journals, WebView data and reports in the portable layout. Keep portable keys in process memory.
-- Use the existing router with a separate portable allowlist. Catalog identity is never permission to execute a binary. Send only validated, bounded diagnostics to providers. Import ZIPs as inert files, and gate any future external process on real Windows confinement and child-process tests.
-- Qualify each external operation on native Windows before enabling its image digest. Use the same LPAC runner with zero capabilities, no child processes, a bounded job and per-run approval. Stage only checked bytes on local NTFS and return typed metrics. Never launch an unqualified image, grant broader access on failure or interpret model input as command-line switches.
+- Share one dynamic `Tools` catalog and native runner across installed and portable Windows. Scan without executing, validate ZIPs before import, and reject reparse points and linked executables.
+- Keep the launcher separate from the shell. Accept only a catalog path from the model. Read arguments from a local profile. Bind remembered approval to the executable SHA-256, path and profile in SQLite. Require per-run approval for elevated and destructive profiles.
+- Start Windows processes with an explicit credentials-free environment and a Job Object for cancellation. Windows UAC remains an operator decision. Keep unstructured output local and send only bounded structured results to providers.
 - On `openai-integration`, use the fork's Windows trial workflow for unsigned ZIP and offline installer prereleases.
