@@ -22,11 +22,104 @@ pub(crate) fn register(
     ))));
     router.register(Box::new(super::profiles::Propose(Arc::clone(&catalog))));
     router.register(Box::new(Import(Arc::clone(&catalog))));
+    router.register(Box::new(EvidenceReader(reports.clone())));
     router.register(Box::new(Runner {
         catalog,
         reports,
         cancelled,
     }));
+}
+
+struct EvidenceReader(PathBuf);
+
+fn evidence_page(
+    reports: &Path,
+    capture: &str,
+    source: &str,
+    metric: Option<&str>,
+    offset: usize,
+) -> Result<Value> {
+    ensure!(
+        capture
+            .strip_prefix("diagnostic-")
+            .is_some_and(|id| id.len() == 32
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))),
+        "Invalid diagnostic capture"
+    );
+    let folder = reports.join(capture);
+    let _guard = lock_directories(&folder)?;
+    let (format, bytes) = match source {
+        "stdout" | "stderr" => {
+            let bytes = read_bounded(
+                &folder.join(format!("{source}.txt")),
+                windows_runner::CAPTURE_LIMIT,
+            )?;
+            (super::report_analysis::detect(&bytes), bytes)
+        }
+        "report" => ["txt", "json", "csv", "xml", "html", "htm"]
+            .into_iter()
+            .find_map(|format| {
+                read_bounded(
+                    &folder.join(format!("report.{format}")),
+                    windows_runner::CAPTURE_LIMIT,
+                )
+                .ok()
+                .map(|bytes| (format, bytes))
+            })
+            .context("No captured report")?,
+        _ => anyhow::bail!("Invalid evidence source"),
+    };
+    let mut data = super::report_analysis::analyze(format, &bytes)?.page(metric, offset, 12);
+    data["capture"] = json!(capture);
+    data["source"] = json!(source);
+    Ok(data)
+}
+
+#[async_trait]
+impl Tool for EvidenceReader {
+    fn name(&self) -> &str {
+        "external_tool_evidence"
+    }
+
+    fn description(&self) -> &str {
+        "Read filtered diagnostic measurements from a capture. Use next_offset for more or metric to filter. Device numbers are local to each source."
+    }
+
+    fn input_schema(&self) -> Value {
+        json!({"type":"object","properties":{
+            "capture":{"type":"string"},
+            "source":{"type":"string","enum":["stdout","stderr","report"]},
+            "metric":{"type":"string"},
+            "offset":{"type":"integer","minimum":0}
+        },"required":["capture","source"],"additionalProperties":false})
+    }
+
+    fn safety_tier(&self) -> SafetyTier {
+        SafetyTier::ReadOnly
+    }
+
+    async fn execute(&self, input: &Value) -> Result<ToolResult> {
+        let capture = input["capture"]
+            .as_str()
+            .context("Missing capture")?
+            .to_owned();
+        let source = input["source"]
+            .as_str()
+            .context("Missing source")?
+            .to_owned();
+        let metric = input["metric"].as_str().map(str::to_owned);
+        let offset = input["offset"].as_u64().unwrap_or(0).min(4000) as usize;
+        let reports = self.0.clone();
+        tokio::task::spawn_blocking(move || {
+            // Filesystem errors can contain private absolute paths.
+            let data = evidence_page(&reports, &capture, &source, metric.as_deref(), offset)
+                .unwrap_or_else(|_| json!({"status":"evidence_unavailable"}));
+            Ok(ToolResult::read_only(data.to_string(), data))
+        })
+        .await?
+    }
 }
 
 fn status(status: &str) -> ToolResult {
@@ -513,7 +606,9 @@ fn summarize_run(
                 let format = detect(&bytes);
                 let mut summary = json!({"bytes":bytes.len(),"format":format});
                 if let Ok(value) = analyze(format, &bytes) {
-                    summary["analysis"] = value;
+                    summary["analysis"] = value.page(None, 0, 4);
+                } else {
+                    summary["analysis_status"] = json!("invalid_or_incomplete");
                 }
                 acquired.insert(stream.into(), summary);
             }
@@ -522,13 +617,12 @@ fn summarize_run(
             let fresh = fingerprint(path).is_some_and(|stamp| Some(stamp) != previous_report);
             if fresh {
                 if let Ok(bytes) = windows_runner::copy_report(path, capture) {
-                    let format = path
-                        .extension()
-                        .and_then(|ext| ext.to_str())
-                        .unwrap_or("txt");
+                    let format = windows_runner::report_format(path);
                     let mut summary = json!({"bytes": bytes.len(), "format":format});
-                    if let Ok(value) = analyze(format, &bytes) {
-                        summary["analysis"] = value;
+                    if let Ok(value) = analyze(&format, &bytes) {
+                        summary["analysis"] = value.page(None, 0, 4);
+                    } else {
+                        summary["analysis_status"] = json!("invalid_or_incomplete");
                     }
                     if let Some(adapter) = ADAPTERS.iter().find(|a| {
                         exe.file_name()
@@ -603,6 +697,34 @@ mod tests {
         );
         assert_eq!(missing.data["launch"], "not_started");
         assert_eq!(missing.data["acquisition"], "not_attempted");
+    }
+
+    #[test]
+    fn evidence_is_paged_only_from_the_current_report_root() {
+        let root = tempfile::tempdir().unwrap();
+        let reports = root.path().join("Reports");
+        let id = "diagnostic-0123456789abcdef0123456789abcdef";
+        let capture = reports.join(id);
+        fs::create_dir_all(&capture).unwrap();
+        fs::write(
+            capture.join("report.json"),
+            r#"{"voltage":"1.0 V","secret":"PRIVATE"}"#,
+        )
+        .unwrap();
+        fs::write(capture.join("stdout.txt"), "temperature: 43").unwrap();
+
+        let page = evidence_page(&reports, id, "report", Some("custom_1"), 0).unwrap();
+        assert_eq!(page["source"], "report");
+        assert_eq!(page["capture"], id);
+        assert_eq!(page["evidence"][0]["unit"], "V");
+        assert!(!page.to_string().contains("PRIVATE"));
+        assert_eq!(
+            evidence_page(&reports, id, "stdout", None, 1).unwrap()["evidence"],
+            json!([])
+        );
+        assert!(evidence_page(&reports, "../Reports", "report", None, 0).is_err());
+        assert!(evidence_page(&reports, id, "../report", None, 0).is_err());
+        assert!(evidence_page(root.path(), id, "report", None, 0).is_err());
     }
 
     #[test]

@@ -405,12 +405,26 @@ pub(super) fn run(
     }))
 }
 
+pub(super) fn report_format(path: &Path) -> String {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .map_or_else(|| "txt".into(), str::to_ascii_lowercase)
+}
+
 pub(super) fn copy_report(path: &Path, capture: &Path) -> Result<Vec<u8>> {
+    let format = report_format(path);
+    ensure!(
+        matches!(
+            format.as_str(),
+            "txt" | "csv" | "json" | "xml" | "html" | "htm"
+        ),
+        "Unsupported report format"
+    );
     let content = super::read_bounded(path, CAPTURE_LIMIT)?;
     OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(capture.join("report.txt"))?
+        .open(capture.join(format!("report.{format}")))?
         .write_all(&content)?;
     Ok(content)
 }
