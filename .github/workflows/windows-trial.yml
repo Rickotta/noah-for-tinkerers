@@ -38,6 +38,9 @@ jobs:
         with:
           node-version: 22
           cache: pnpm
+      - uses: Swatinem/rust-cache@e172ef532f714507ca8b9ce7978a442736438fc1 # v2.9.0
+        with:
+          cache-on-failure: true
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @noah/desktop exec tsc --noEmit
       - run: pnpm --filter @noah/desktop test src/components/SettingsPanel.test.tsx src/components/ActionApproval.test.tsx src/components/PortableTools.test.tsx src/lib/tauri-commands.test.ts src/i18n/index.test.ts
