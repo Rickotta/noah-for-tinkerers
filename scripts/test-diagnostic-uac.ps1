@@ -22,7 +22,7 @@ try {
     $profile = @{
         elevated = $true
         cli = $true
-        args = @('arg with space', ('quote"'+[char]0x0e17+[char]0x0e49+[char]0x0e32+[char]0x0e22))
+        args = @('arg with space', ('quote"'+[char]0x5c+[char]0x0e17+[char]0x0e49+[char]0x0e32+[char]0x0e22))
     }
     $profile | ConvertTo-Json -Compress | Set-Content -LiteralPath (Join-Path $tools 'probe.noah.json') -Encoding utf8NoBOM
     $request = Join-Path $capture '.uac-request.json'
