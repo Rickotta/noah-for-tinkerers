@@ -959,7 +959,22 @@ impl Orchestrator {
         };
         let tool_input = &tool_input;
 
-        let mut tier = tool.safety_tier_for_input(tool_input);
+        let prepared = match tool.prepare_execution(tool_input).await {
+            Ok(prepared) => prepared,
+            Err(error) => return Ok(error.to_string()),
+        };
+        let approved_key = prepared.as_ref().and_then(|execution| execution.approval_key.as_deref());
+        let previously_approved = if let Some(key) = approved_key {
+            let conn = db.lock().await;
+            journal::get_setting(&conn, key)?.as_deref() == Some("approved")
+        } else {
+            false
+        };
+        let mut tier = if prepared.is_some() {
+            if previously_approved { SafetyTier::SafeAction } else { SafetyTier::NeedsApproval }
+        } else {
+            tool.safety_tier_for_input(tool_input)
+        };
 
         // Fleet policy override: check if admin has defined a safety rule for this tool.
         let policy_app_dir = self.knowledge_dir.parent().unwrap_or(&self.knowledge_dir);
@@ -980,10 +995,11 @@ impl Orchestrator {
                                 .to_string(),
                         );
                     }
-                    crate::fleet_policy::SafetyEffect::AutoApprove => {
+                    crate::fleet_policy::SafetyEffect::AutoApprove if prepared.is_none() => {
                         // Override tier to skip approval below.
                         tier = SafetyTier::SafeAction;
                     }
+                    crate::fleet_policy::SafetyEffect::AutoApprove => {}
                     crate::fleet_policy::SafetyEffect::RequireApproval => {
                         // Override tier to force approval below.
                         tier = SafetyTier::NeedsApproval;
@@ -1031,7 +1047,7 @@ impl Orchestrator {
 
         // For NeedsApproval tools, request approval from the frontend.
         if tier == SafetyTier::NeedsApproval {
-            let reason = if self.portable && tool_name == "external_tool_run" {
+            let reason = if prepared.is_some() || tool_name == "external_tool_run" {
                 String::new()
             } else {
                 tool_input.get("reason").and_then(Value::as_str).unwrap_or("").to_string()
@@ -1042,7 +1058,7 @@ impl Orchestrator {
                     app_handle,
                     tool_name,
                     tool.description(),
-                    tool_input,
+                    prepared.as_ref().map_or(tool_input, |plan| &plan.parameters),
                     &reason,
                 )
                 .await?;
@@ -1058,6 +1074,11 @@ impl Orchestrator {
                     }),
                 );
                 return Ok("Action denied by user.".to_string());
+            }
+
+            if let Some(key) = approved_key {
+                let conn = db.lock().await;
+                journal::set_setting(&conn, key, "approved")?;
             }
 
             // Approval granted — record it. Closes the telemetry blind spot
@@ -1076,16 +1097,22 @@ impl Orchestrator {
 
         // Keep portable audit entries in the existing journal. Arguments,
         // report contents, and untrusted error strings are excluded.
-        let result = tool.execute(tool_input).await;
-        if self.portable && matches!(tool_name, "portable_health" | "external_tool_results" | "external_tool_run") {
+        let execution_input = prepared.as_ref().map_or(tool_input, |plan| &plan.parameters);
+        let result = tool.execute(execution_input).await;
+        if matches!(tool_name, "external_tool_run" | "external_tool_import")
+            || (self.portable && matches!(tool_name, "portable_health" | "external_tool_results")) {
             let status = match &result {
                 Ok(result) => match result.data["status"].as_str() {
                     Some("manual_report") => "manual_report",
-                    Some("report_unavailable") => "report_unavailable",
                     Some("detected_manual_only") => "detected_manual_only",
                     Some("unsupported_program") => "unsupported_program",
                     Some("unsupported_operation") => "unsupported_operation",
-                    Some("qualified_image_required") => "qualified_image_required",
+                    Some("elevation_required") => "elevation_required",
+                    Some("cancelled") => "cancelled",
+                    Some("timed_out") => "timed_out",
+                    Some("output_limit") => "output_limit",
+                    Some("launch_failed") => "launch_failed",
+                    Some("report_unavailable") => "report_unavailable",
                     Some("identity_invalid") => "identity_invalid",
                     Some("confined_run_failed") => "confined_run_failed",
                     _ => "completed",
@@ -1567,18 +1594,6 @@ mod tests {
     async fn mistral_portable_cpu_z_chat_uses_the_approval_and_report_contract() {
         for model in ["mistral-5-nano", "mistral-5-flash"] {
             assert_portable_cpu_chat(model, |orch| orch.router.register(Box::new(PortableMetricsFixture))).await;
-        }
-    }
-
-    #[cfg(windows)]
-    #[tokio::test]
-    #[ignore = "requires the official CPU-Z image and the native Windows runner"]
-    async fn windows_portable_cpu_z_chat_runs_the_official_image() {
-        for model in ["mistral-5-nano", "mistral-5-flash"] {
-            assert_portable_cpu_chat(model, |orch| {
-                let cancelled = orch.cancelled_flag();
-                crate::portable_tools::runner_tool::register_lab_tool(&mut orch.router, cancelled)
-            }).await;
         }
     }
 

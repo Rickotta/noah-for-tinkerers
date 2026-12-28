@@ -118,8 +118,12 @@ pub struct Catalog {
 
 impl Catalog {
     pub fn new(portable: &Portable) -> Self {
+        Self::at_root(portable.root())
+    }
+
+    pub(crate) fn at_root(root: &Path) -> Self {
         Self {
-            root: portable.root().to_owned(),
+            root: root.to_owned(),
             cache: Mutex::new(HashMap::new()),
             names: Mutex::new(HashSet::new()),
         }

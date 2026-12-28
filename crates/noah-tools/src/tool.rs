@@ -4,6 +4,12 @@ use serde_json::Value;
 
 use crate::types::{SafetyTier, ToolResult};
 
+/// A local operation resolved from model input before requesting consent.
+pub struct PreparedExecution {
+    pub parameters: Value,
+    pub approval_key: Option<String>,
+}
+
 #[async_trait]
 pub trait Tool: Send + Sync {
     fn name(&self) -> &str;
@@ -16,6 +22,10 @@ pub trait Tool: Send + Sync {
     /// auto-approve safe shell commands but block dangerous ones).
     fn safety_tier_for_input(&self, _input: &Value) -> SafetyTier {
         self.safety_tier()
+    }
+
+    async fn prepare_execution(&self, _input: &Value) -> Result<Option<PreparedExecution>> {
+        Ok(None)
     }
 
     async fn execute(&self, input: &Value) -> Result<ToolResult>;

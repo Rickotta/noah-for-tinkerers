@@ -1,210 +1,420 @@
-use std::sync::{atomic::AtomicBool, Arc};
+use std::{
+    io::Read,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
+    time::Duration,
+};
 
 use super::*;
-
-pub(crate) const NAME: &str = "external_tool_run";
-const CPU_Z_ID: &str = "cpu-z";
-const CPU_Z_EXE: &str = "cpuz_x64.exe";
-const CPU_Z_OPERATION: &str = "cpu_summary";
-const CPU_Z_MAX_IMAGE: u64 = 16 * 1024 * 1024;
-// A successful Windows qualification is required before adding a publisher build.
-const CPU_Z_QUALIFIED_SHA256: &[&str] = &[];
-// CPU-Z supports a driver-free pass, relying on unprivileged CPU instructions
-// and the Windows APIs permitted by the container.
-const CPU_Z_INI: &[u8] = b"[CPU-Z]\r\nCheckUpdates=0\r\nDMI=0\r\nPCI=0\r\nSensor=0\r\nSMBus=0\r\nSPD=0\r\nDisplay=0\r\nUseDisplayAPI=0\r\n";
+use noah_tools::PreparedExecution;
 
 pub(crate) fn register(
     router: &mut crate::agent::tool_router::ToolRouter,
     catalog: Arc<Catalog>,
+    reports: PathBuf,
     cancelled: Arc<AtomicBool>,
 ) {
-    if !CPU_Z_QUALIFIED_SHA256.is_empty() {
-        router.register(Box::new(ExternalRunner {
-            catalog,
-            cancelled,
-            qualified: CPU_Z_QUALIFIED_SHA256,
-        }));
+    router.register(Box::new(Inventory(Arc::clone(&catalog))));
+    router.register(Box::new(Import(Arc::clone(&catalog))));
+    router.register(Box::new(Runner {
+        catalog,
+        reports,
+        cancelled,
+    }));
+}
+
+fn status(status: &str) -> ToolResult {
+    let data = json!({"status":status});
+    ToolResult::read_only(data.to_string(), data)
+}
+
+fn validated_path(input: &Value, suffix: &str) -> Result<String> {
+    let path = input
+        .get("path")
+        .and_then(Value::as_str)
+        .context("Provide a catalog path")?;
+    ensure!(
+        input.as_object().is_some_and(|o| o.len() == 1)
+            && archive_path(path)
+            && path.to_ascii_lowercase().ends_with(suffix),
+        "Invalid catalog path"
+    );
+    Ok(path.to_owned())
+}
+
+fn schema() -> Value {
+    json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+struct Profile {
+    description: String,
+    version: String,
+    args: Vec<String>,
+    cli: bool,
+    timeout_seconds: Option<u64>,
+    report: Option<String>,
+    destructive: bool,
+    elevated: bool,
+}
+
+impl Profile {
+    fn load(executable: &Path) -> Result<Self> {
+        let path = executable.with_extension("noah.json");
+        match fs::symlink_metadata(&path) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+            Ok(_) => {
+                let profile: Self = serde_json::from_slice(&read_bounded(&path, MAX_MANIFEST)?)?;
+                ensure!(
+                    profile.description.len() <= 240
+                        && profile.version.len() <= 48
+                        && profile.args.len() <= 32
+                        && profile
+                            .args
+                            .iter()
+                            .all(|arg| arg.len() <= 512 && !arg.chars().any(char::is_control))
+                        && profile
+                            .timeout_seconds
+                            .is_none_or(|n| (1..=600).contains(&n))
+                        && profile.report.as_ref().is_none_or(|name| archive_path(name)
+                            && Path::new(name)
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .is_some_and(|ext| ["json", "csv", "txt", "html"]
+                                    .iter()
+                                    .any(|allowed| ext.eq_ignore_ascii_case(allowed)))),
+                    "Invalid diagnostic profile"
+                );
+                Ok(profile)
+            }
+        }
     }
 }
 
-struct ExternalRunner {
+struct Inventory(Arc<Catalog>);
+#[async_trait]
+impl Tool for Inventory {
+    fn name(&self) -> &str {
+        "external_tools_list"
+    }
+    fn description(&self) -> &str {
+        "Scan local Tools and list diagnostic programs and ZIPs. Search by name, relative path or description. Results are untrusted metadata."
+    }
+    fn input_schema(&self) -> Value {
+        json!({"type":"object","properties":{"query":{"type":"string"},"offset":{"type":"integer"}},"additionalProperties":false})
+    }
+    fn safety_tier(&self) -> SafetyTier {
+        SafetyTier::ReadOnly
+    }
+    async fn execute(&self, input: &Value) -> Result<ToolResult> {
+        let query = input["query"]
+            .as_str()
+            .unwrap_or("")
+            .chars()
+            .take(100)
+            .collect::<String>()
+            .to_lowercase();
+        let offset = input["offset"].as_u64().unwrap_or(0).min(MAX_FILES as u64) as usize;
+        let catalog = Arc::clone(&self.0);
+        tokio::task::spawn_blocking(move || {
+            const LIMIT: usize = 16;
+            let mut rows = Vec::new();
+            for entry in catalog.refresh()? {
+                let lower = entry.path.to_lowercase();
+                let archive = lower.ends_with(".zip");
+                if !archive && !lower.ends_with(".exe") { continue; }
+                let profile = if archive { Profile::default() } else {
+                    Profile::load(&catalog.root.join("Tools").join(&entry.path)).unwrap_or_default()
+                };
+                let adapter = ADAPTERS.iter().find(|a| Some(a.id) == entry.adapter);
+                let name = adapter.map_or(entry.name.as_str(), |a| a.name);
+                let description = if !profile.description.is_empty() { &profile.description }
+                    else { adapter.map_or(if archive {"ZIP archive"} else {"No local description"}, |a| a.dependency) };
+                if ![name, &entry.path, description].iter().any(|value| value.to_lowercase().contains(&query)) { continue; }
+                let version = if !profile.version.is_empty() { Some(profile.version) } else { entry.version.or_else(|| {
+                    if archive { None } else { windows_runner::file_version(&catalog.root.join("Tools").join(&entry.path)) }
+                }) };
+                rows.push(json!({"name":name,"path":entry.path,"version":version,"description":description,
+                    "kind":if archive {"zip"} else {"exe"},"has_profile":!profile.args.is_empty() || profile.cli}));
+            }
+            let more = rows.len() > offset + LIMIT;
+            let data = json!({"tools":rows.into_iter().skip(offset).take(LIMIT).collect::<Vec<_>>(),
+                "next_offset":more.then_some(offset + LIMIT)});
+            Ok(ToolResult::read_only(data.to_string(), data))
+        }).await?
+    }
+}
+
+struct Import(Arc<Catalog>);
+#[async_trait]
+impl Tool for Import {
+    fn name(&self) -> &str {
+        "external_tool_import"
+    }
+    fn description(&self) -> &str {
+        "Ask to extract a ZIP from Tools. Extracted executables still require their own first-use approval."
+    }
+    fn input_schema(&self) -> Value {
+        schema()
+    }
+    fn safety_tier(&self) -> SafetyTier {
+        SafetyTier::NeedsApproval
+    }
+    async fn prepare_execution(&self, input: &Value) -> Result<Option<PreparedExecution>> {
+        let path = validated_path(input, ".zip")?;
+        let root = self.0.root.join("Tools");
+        tokio::task::spawn_blocking(move || {
+            let source = root.join(&path);
+            let length = plain_file(&source)?.len();
+            ensure!(length <= 64 * 1024 * 1024, "Archive exceeds its size limit");
+            let (sha, safe) = inspect(&source, length, true)?;
+            ensure!(safe, "Unsupported or unsafe ZIP archive");
+            Ok(Some(PreparedExecution {
+                parameters: json!({"path":path,"sha256":sha}),
+                approval_key: None,
+            }))
+        })
+        .await?
+    }
+    async fn execute(&self, input: &Value) -> Result<ToolResult> {
+        let path = input["path"]
+            .as_str()
+            .context("Missing approved ZIP path")?
+            .to_owned();
+        let digest = input["sha256"]
+            .as_str()
+            .context("Missing approved ZIP identity")?
+            .to_owned();
+        let catalog = Arc::clone(&self.0);
+        tokio::task::spawn_blocking(move || {
+            catalog.import_archive(&path, &digest)?;
+            Ok(status("imported"))
+        })
+        .await?
+    }
+}
+
+struct Runner {
     catalog: Arc<Catalog>,
+    reports: PathBuf,
     cancelled: Arc<AtomicBool>,
-    qualified: &'static [&'static str],
 }
 
-fn valid_operation(input: &Value) -> bool {
-    input.as_object().is_some_and(|fields| fields.len() == 2)
-        && input["name"] == CPU_Z_ID
-        && input["operation"] == CPU_Z_OPERATION
+#[derive(Deserialize, Serialize)]
+struct Plan {
+    path: String,
+    sha256: String,
+    profile: Profile,
 }
 
-fn clean_result(status: &'static str, metrics: Option<Value>) -> ToolResult {
-    let mut result = json!({"tool": CPU_Z_ID, "operation": CPU_Z_OPERATION, "status": status});
-    if let Some(metrics) = metrics {
-        result["metrics"] = metrics;
-    }
-    ToolResult::read_only(result.to_string(), result)
-}
-
-fn approved_cpu_z(catalog: &Catalog, qualified: &[&str]) -> Result<Option<Vec<u8>>> {
-    let mut candidates = catalog.manifests().into_iter().filter(|manifest| {
-        manifest
-            .executable
-            .rsplit('/')
-            .next()
-            .is_some_and(|name| name.eq_ignore_ascii_case(CPU_Z_EXE))
-            && qualified
-                .iter()
-                .any(|digest| digest.eq_ignore_ascii_case(&manifest.sha256))
-    });
-    let Some(manifest) = candidates.next() else {
-        return Ok(None);
-    };
+fn executable(root: &Path, path: &str) -> Result<PathBuf> {
+    let basename = path
+        .rsplit('/')
+        .next()
+        .unwrap_or_default()
+        .to_ascii_lowercase();
     ensure!(
-        candidates.all(|other| other.executable == manifest.executable),
-        "Ambiguous reviewed CPU-Z copies"
+        archive_path(path)
+            && basename.ends_with(".exe")
+            && ![
+                "cmd.exe",
+                "powershell.exe",
+                "pwsh.exe",
+                "wscript.exe",
+                "cscript.exe",
+                "mshta.exe",
+                "rundll32.exe",
+                "regsvr32.exe",
+                "python.exe",
+                "pythonw.exe",
+                "wsl.exe",
+                "bash.exe",
+                "wt.exe",
+                "msiexec.exe",
+                "reg.exe",
+                "diskpart.exe",
+                "bcdedit.exe"
+            ]
+            .contains(&basename.as_str()),
+        "Select a diagnostic executable in Tools"
     );
-    // Read exactly once under the Windows file handle restrictions and hash
-    // those bytes. The runner stages the verified snapshot, never reopens Tools.
-    let path = catalog.root.join("Tools").join(manifest.executable);
-    let image = read_bounded(&path, CPU_Z_MAX_IMAGE)?;
+    Ok(root.join(path))
+}
+
+fn digest(file: &mut File) -> Result<String> {
+    let len = file.metadata()?.len();
     ensure!(
-        format!("{:x}", Sha256::digest(&image)).eq_ignore_ascii_case(&manifest.sha256),
-        "Reviewed image changed"
+        len <= MAX_BINARY,
+        "Diagnostic executable exceeds its size limit"
     );
-    Ok(Some(image))
+    let mut sha = Sha256::new();
+    ensure!(
+        std::io::copy(&mut file.take(len + 1), &mut sha)? == len,
+        "Executable changed"
+    );
+    Ok(format!("{:x}", sha.finalize()))
+}
+
+fn fingerprint(path: &Path) -> Option<(SystemTime, String)> {
+    let time = plain_file(path).ok()?.modified().ok()?;
+    let data = read_bounded(path, windows_runner::CAPTURE_LIMIT).ok()?;
+    Some((time, format!("{:x}", Sha256::digest(data))))
 }
 
 #[async_trait]
-impl Tool for ExternalRunner {
+impl Tool for Runner {
     fn name(&self) -> &str {
-        NAME
+        "external_tool_run"
     }
-
     fn description(&self) -> &str {
-        "Run a reviewed CPU-Z x64 build in isolation and return numeric CPU metrics. Requires explicit approval."
+        "Launch a native Windows diagnostic from Tools by exact relative path. Uses its local profile, or opens with no arguments. First use needs consent."
     }
-
     fn input_schema(&self) -> Value {
-        json!({"type":"object","properties":{"name":{"type":"string","enum":[CPU_Z_ID]},"operation":{"type":"string","enum":[CPU_Z_OPERATION]}},"required":["name","operation"],"additionalProperties":false})
+        schema()
     }
-
     fn safety_tier(&self) -> SafetyTier {
         SafetyTier::NeedsApproval
     }
 
-    fn safety_tier_for_input(&self, input: &Value) -> SafetyTier {
-        if valid_operation(input) {
-            SafetyTier::NeedsApproval
-        } else {
-            SafetyTier::ReadOnly
-        }
+    async fn prepare_execution(&self, input: &Value) -> Result<Option<PreparedExecution>> {
+        let path = validated_path(input, ".exe")?;
+        let root = self.catalog.root.join("Tools");
+        tokio::task::spawn_blocking(move || {
+            let exe = executable(&root, &path)?;
+            let plan = Plan {
+                path,
+                sha256: digest(&mut open_plain(&exe)?)?,
+                profile: Profile::load(&exe)?,
+            };
+            // Include the path and the entire local profile, so changed launch
+            // parameters never reuse the authorization for an earlier execution.
+            let parameters = serde_json::to_value(&plan)?;
+            let approval_key = if plan.profile.destructive || plan.profile.elevated {
+                None
+            } else {
+                Some(format!(
+                    "external_run_v1:{:x}",
+                    Sha256::digest(serde_json::to_vec(&parameters)?)
+                ))
+            };
+            Ok(Some(PreparedExecution {
+                parameters,
+                approval_key,
+            }))
+        })
+        .await?
     }
 
     async fn execute(&self, input: &Value) -> Result<ToolResult> {
-        if !valid_operation(input) {
-            return Ok(clean_result("unsupported_operation", None));
-        }
-        let catalog = Arc::clone(&self.catalog);
+        let plan: Plan = serde_json::from_value(input.clone())?;
+        let root = self.catalog.root.join("Tools");
+        let reports = self.reports.clone();
         let cancelled = Arc::clone(&self.cancelled);
-        let qualified = self.qualified;
-        let result = tokio::task::spawn_blocking(move || {
-            let image = match approved_cpu_z(&catalog, qualified) {
-                Ok(Some(image)) => image,
-                Ok(None) => return clean_result("qualified_image_required", None),
-                Err(_) => return clean_result("identity_invalid", None),
-            };
-            let report = match windows_runner::run(&image, CPU_Z_INI, &cancelled) {
-                Ok(report) => report,
-                Err(_) => return clean_result("confined_run_failed", None),
-            };
-            let Some(adapter) = ADAPTERS.iter().find(|adapter| adapter.id == CPU_Z_ID) else {
-                return clean_result("unsupported_operation", None);
-            };
-            match report_metrics(adapter, &report) {
-                Ok(metrics) => clean_result("completed", Some(metrics)),
-                Err(_) => clean_result("report_unavailable", None),
+        tokio::task::spawn_blocking(move || {
+            if cancelled.load(Ordering::Acquire) { return Ok(status("cancelled")); }
+            let exe = executable(&root, &plan.path)?;
+            let cwd = exe.parent().context("Missing program directory")?;
+            let parents = lock_directories(cwd)?;
+            let mut image = open_plain(&exe)?;
+            if digest(&mut image)? != plan.sha256 || Profile::load(&exe)? != plan.profile {
+                return Ok(status("identity_invalid"));
             }
-        })
-        .await;
-        Ok(result.unwrap_or_else(|_| clean_result("confined_run_failed", None)))
+            if windows_runner::elevated()? != plan.profile.elevated {
+                return Ok(status(if plan.profile.elevated {"elevation_required"} else {"standard_token_required"}));
+            }
+            crate::portable::ensure_dir(&reports)?;
+            let _reports = lock_directories(&reports)?;
+            let id = uuid::Uuid::new_v4().simple().to_string();
+            let capture = reports.join(format!("diagnostic-{id}"));
+            fs::create_dir(&capture)?;
+            let _capture = lock_directories(&capture)?;
+            let report = plan.profile.report.as_ref().map(|name| cwd.join(name));
+            let previous_report = report.as_ref().and_then(|path| fingerprint(path));
+            let timeout = Duration::from_secs(plan.profile.timeout_seconds.unwrap_or(120));
+            let result = windows_runner::run(&exe, &plan.profile.args, cwd, &capture, !plan.profile.cli, timeout, &cancelled);
+            drop(image);
+            drop(parents);
+            let Ok(result) = result else { return Ok(status("launch_failed")); };
+            let mut data = json!({"status":result.status,"exit_code":result.exit_code,"capture":format!("diagnostic-{id}")});
+            if result.status == "completed" {
+                if let Some(path) = report {
+                    let fresh = fingerprint(&path).is_some_and(|hash| Some(hash) != previous_report);
+                    if fresh {
+                        if let Ok(bytes) = windows_runner::copy_report(&path, &capture) {
+                            data["report_captured"] = json!(true);
+                            if let Some(adapter) = ADAPTERS.iter().find(|a| exe.file_name().is_some_and(|f| f.eq_ignore_ascii_case(a.executable))) {
+                                if let Ok(metrics) = report_metrics(adapter, &bytes) {
+                                    data["metrics"] = metrics;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Stream and unstructured report text remain on disk. Send only
+            // bounded typed metrics and process status through the chat.
+            Ok(ToolResult::read_only(data.to_string(), data))
+        }).await?
     }
-}
-
-#[cfg(test)]
-pub(crate) fn register_lab_tool(
-    router: &mut crate::agent::tool_router::ToolRouter,
-    cancelled: Arc<AtomicBool>,
-) -> (tempfile::TempDir, Portable) {
-    let path = std::env::var_os("NOAH_CPUZ_LAB").expect("The lab script must supply CPU-Z");
-    let (root, portable, catalog) = super::tests::test_case();
-    let image = fs::read(&path).unwrap();
-    let digest = format!("{:x}", Sha256::digest(&image));
-    fs::write(root.path().join("Tools").join(CPU_Z_EXE), &image).unwrap();
-    catalog.approve_identity(CPU_Z_EXE, &digest, "lab").unwrap();
-    let digest = Box::leak(digest.into_boxed_str());
-    let qualified = Box::leak(Box::new([&*digest]));
-    router.register(Box::new(ExternalRunner {
-        catalog,
-        cancelled,
-        qualified,
-    }));
-    (root, portable)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    #[test]
-    fn the_cpu_profile_accepts_only_the_fixed_operation() {
-        assert!(valid_operation(
-            &json!({"name":"cpu-z","operation":"cpu_summary"})
-        ));
-        for input in [
-            json!({"name":"cpu-z","operation":"cpu_summary","args":"-html"}),
-            json!({"name":"cpu-z","operation":"cpu_summary","path":"C:/example.exe"}),
-            json!({"name":"crystaldiskinfo","operation":"cpu_summary"}),
-            json!({"name":"cpu-z","operation":"benchmark"}),
-        ] {
-            assert!(!valid_operation(&input));
-        }
-    }
-
     #[tokio::test]
-    #[ignore = "requires a verified official CPU-Z x64 build and Windows LPAC"]
-    async fn cpu_z_writes_a_real_report_through_the_tool() {
-        let path = std::env::var_os("NOAH_CPUZ_LAB").expect("The lab script must supply CPU-Z");
-        let (root, _, catalog) = super::super::tests::test_case();
-        let image = fs::read(&path).unwrap();
-        let digest = format!("{:x}", Sha256::digest(&image));
-        fs::write(root.path().join("Tools").join(CPU_Z_EXE), &image).unwrap();
-        catalog.approve_identity(CPU_Z_EXE, &digest, "lab").unwrap();
-        let raw_report = windows_runner::run(&image, CPU_Z_INI, &AtomicBool::new(false));
-        let metrics = report_metrics(
-            ADAPTERS
-                .iter()
-                .find(|adapter| adapter.id == CPU_Z_ID)
-                .unwrap(),
-            &raw_report.expect("CPU-Z must create its report inside LPAC"),
-        )
-        .expect("report format must match the CPU-Z parser");
-        assert!(metrics["cores"].as_f64().unwrap() > 0.0);
-        let digest = Box::leak(digest.into_boxed_str());
-        let qualified = Box::leak(Box::new([&*digest]));
-        let tool = ExternalRunner {
-            catalog,
-            cancelled: Arc::new(AtomicBool::new(false)),
-            qualified,
-        };
-        let input = json!({"name":CPU_Z_ID,"operation":CPU_Z_OPERATION});
+    async fn catalog_refresh_and_approval_follow_exe_and_profile_changes() {
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("Tools");
+        fs::create_dir_all(tools.join("Nested")).unwrap();
+        let catalog = Arc::new(Catalog::at_root(root.path()));
+        let list = Inventory(Arc::clone(&catalog));
         assert_eq!(
-            tool.safety_tier_for_input(&input),
-            SafetyTier::NeedsApproval
+            list.execute(&json!({})).await.unwrap().data["tools"],
+            json!([])
         );
-        let result = tool.execute(&input).await.unwrap();
-        assert_eq!(result.data["status"], "completed");
-        assert_eq!(result.data["metrics"], metrics);
+        fs::write(tools.join("Nested/diagnostic.exe"), b"version 1").unwrap();
+        let input = json!({"path":"Nested/diagnostic.exe"});
+        assert_eq!(
+            list.execute(&json!({"query":"diagnostic"}))
+                .await
+                .unwrap()
+                .data["tools"][0]["path"],
+            input["path"]
+        );
+        let runner = Runner {
+            catalog,
+            reports: root.path().join("Reports"),
+            cancelled: Arc::new(AtomicBool::new(false)),
+        };
+        let first = runner.prepare_execution(&input).await.unwrap().unwrap();
+        assert_eq!(first.parameters["profile"]["args"], json!([]));
+        assert!(first.approval_key.is_some());
+        fs::write(
+            tools.join("Nested/diagnostic.noah.json"),
+            r#"{"args":["--read"],"version":"1.0","description":"Read-only test"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            runner.execute(&first.parameters).await.unwrap().data["status"],
+            "identity_invalid"
+        );
+        let second = runner.prepare_execution(&input).await.unwrap().unwrap();
+        assert_ne!(first.approval_key, second.approval_key);
+        fs::write(tools.join("Nested/diagnostic.exe"), b"version 2").unwrap();
+        assert_eq!(
+            runner.execute(&second.parameters).await.unwrap().data["status"],
+            "identity_invalid"
+        );
+        let third = runner.prepare_execution(&input).await.unwrap().unwrap();
+        assert_ne!(second.approval_key, third.approval_key);
+        assert!(runner
+            .prepare_execution(&json!({"path":"Nested/diagnostic.exe","args":["bad"]}))
+            .await
+            .is_err());
     }
 }

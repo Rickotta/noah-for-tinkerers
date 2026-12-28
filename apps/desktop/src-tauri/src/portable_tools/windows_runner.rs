@@ -1,210 +1,114 @@
-//! The AppContainer receives one checked image and a fixed set of staged files.
-//! Keep the executable, configuration and working directory read-only to its SID.
 use std::{
-    ffi::{c_void, OsStr},
-    fs::{self, File},
-    io::{self, Write},
+    ffi::{c_void, OsStr, OsString},
+    fs::{self, File, OpenOptions},
+    io,
     mem::{size_of, size_of_val},
     os::windows::{
-        ffi::OsStrExt,
+        ffi::{OsStrExt, OsStringExt},
         io::{AsRawHandle, FromRawHandle, OwnedHandle},
     },
-    path::{Path, PathBuf},
+    path::Path,
     ptr::{null, null_mut},
     sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
-use anyhow::{bail, ensure, Context, Result};
+use anyhow::{ensure, Context, Result};
 use windows_sys::Win32::{
-    Foundation::{LocalFree, HANDLE, INVALID_HANDLE_VALUE, WAIT_OBJECT_0, WAIT_TIMEOUT},
-    Security::{
-        Authorization::{
-            ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
-            SDDL_REVISION_1,
-        },
-        EqualSid, FreeSid, GetTokenInformation,
-        Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
-        TokenAppContainerSid, TokenCapabilities, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
-        TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
+    Foundation::{
+        SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
+        WAIT_TIMEOUT,
     },
-    Storage::FileSystem::{
-        CreateDirectoryW, CreateFileW, GetDriveTypeW, GetVolumeInformationByHandleW,
-        GetVolumePathNameW, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, FILE_GENERIC_WRITE,
-    },
+    Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
     System::{
         JobObjects::{
             CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
             TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_ACTIVE_PROCESS, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
-            JOB_OBJECT_LIMIT_PROCESS_MEMORY,
+            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
         SystemInformation::GetSystemWindowsDirectoryW,
         Threading::{
-            CreateProcessW, DeleteProcThreadAttributeList, GetExitCodeProcess,
+            CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
             InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread,
             UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
-            PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY,
-            PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, PROC_THREAD_ATTRIBUTE_JOB_LIST,
-            PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, STARTF_USESHOWWINDOW, STARTUPINFOEXW,
-        },
-        WindowsProgramming::{
-            PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT,
-            PROCESS_CREATION_CHILD_PROCESS_RESTRICTED,
+            PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
+            STARTF_USESTDHANDLES, STARTUPINFOEXW,
         },
     },
 };
 
-const MAX_REPORT: u64 = super::MAX_REPORT;
-const DRIVE_FIXED: u32 = 3;
-const IMAGE: &str = "cpuz_x64.exe";
-const REPORT: &str = "report.txt";
+pub(super) const CAPTURE_LIMIT: u64 = 256 * 1024;
 
 fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
 }
 
-fn check(ok: i32, context: &'static str) -> Result<()> {
+fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
-        Err(io::Error::last_os_error()).context(context)
+        Err(io::Error::last_os_error())
     } else {
         Ok(())
     }
 }
 
-fn handle(raw: HANDLE, context: &'static str) -> Result<OwnedHandle> {
+fn handle(raw: HANDLE) -> io::Result<OwnedHandle> {
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
-        return Err(io::Error::last_os_error()).context(context);
+        return Err(io::Error::last_os_error());
     }
-    // Win32 ownership is transferred by successful creation calls.
     Ok(unsafe { OwnedHandle::from_raw_handle(raw) })
 }
 
-struct Profile {
-    name: Vec<u16>,
-    sid: PSID,
+pub(super) fn elevated() -> Result<bool> {
+    let mut raw = null_mut();
+    check(unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) })?;
+    let token = handle(raw)?;
+    let mut info = TOKEN_ELEVATION::default();
+    let mut size = 0;
+    check(unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenElevation,
+            (&mut info as *mut TOKEN_ELEVATION).cast(),
+            size_of_val(&info) as u32,
+            &mut size,
+        )
+    })?;
+    Ok(info.TokenIsElevated != 0)
 }
 
-impl Profile {
-    fn new(id: &str) -> Result<Self> {
-        let name = wide(format!("Noah.Portable.{id}"));
-        let label = wide("Noah Portable diagnostics");
-        let mut sid = null_mut();
-        let status = unsafe {
-            CreateAppContainerProfile(
-                name.as_ptr(),
-                label.as_ptr(),
-                label.as_ptr(),
-                null(),
-                0,
-                &mut sid,
-            )
-        };
-        ensure!(
-            status >= 0 && !sid.is_null(),
-            "AppContainer profile unavailable ({status:#x})"
-        );
-        Ok(Self { name, sid })
-    }
+struct Attributes(Vec<usize>);
 
-    fn sid_string(&self) -> Result<String> {
-        let mut text = null_mut();
-        check(
-            unsafe { ConvertSidToStringSidW(self.sid, &mut text) },
-            "AppContainer SID conversion failed",
-        )?;
-        // SIDs use ASCII, and ConvertSidToStringSidW returns a NUL-terminated allocation.
-        let result = unsafe {
-            let len = (0..256).find(|index| *text.add(*index) == 0);
-            let result =
-                len.map(|len| String::from_utf16_lossy(std::slice::from_raw_parts(text, len)));
-            LocalFree(text.cast());
-            result
-        };
-        result.context("Invalid AppContainer SID")
-    }
-}
-
-impl Drop for Profile {
-    fn drop(&mut self) {
-        unsafe {
-            FreeSid(self.sid);
-            DeleteAppContainerProfile(self.name.as_ptr());
-        }
-    }
-}
-
-struct Descriptor(SECURITY_ATTRIBUTES);
-
-impl Descriptor {
-    fn new(acl: &str) -> Result<Self> {
-        let mut security_descriptor = null_mut();
-        check(
-            unsafe {
-                ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                    wide(acl).as_ptr(),
-                    SDDL_REVISION_1,
-                    &mut security_descriptor,
-                    null_mut(),
-                )
-            },
-            "Invalid staging permissions",
-        )?;
-        Ok(Self(SECURITY_ATTRIBUTES {
-            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
-            lpSecurityDescriptor: security_descriptor,
-            bInheritHandle: 0,
-        }))
-    }
-}
-
-impl Drop for Descriptor {
-    fn drop(&mut self) {
-        unsafe {
-            LocalFree(self.0.lpSecurityDescriptor);
-        }
-    }
-}
-
-struct AttributeList(Vec<usize>);
-
-impl AttributeList {
+impl Attributes {
     fn new() -> Result<Self> {
         let mut size = 0;
         unsafe {
-            InitializeProcThreadAttributeList(null_mut(), 4, 0, &mut size);
+            InitializeProcThreadAttributeList(null_mut(), 2, 0, &mut size);
         }
-        ensure!(size > 0, "Windows process attributes unavailable");
+        ensure!(size > 0, "Process attribute list unavailable");
         let mut buffer = vec![0usize; size.div_ceil(size_of::<usize>())];
-        check(
-            unsafe {
-                InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 4, 0, &mut size)
-            },
-            "Windows process attributes unavailable",
-        )?;
+        check(unsafe {
+            InitializeProcThreadAttributeList(buffer.as_mut_ptr().cast(), 2, 0, &mut size)
+        })?;
         Ok(Self(buffer))
     }
-
-    fn add<T>(&mut self, attribute: u32, value: &T) -> Result<()> {
-        check(
-            unsafe {
-                UpdateProcThreadAttribute(
-                    self.0.as_mut_ptr().cast(),
-                    0,
-                    attribute as usize,
-                    (value as *const T).cast(),
-                    size_of_val(value),
-                    null_mut(),
-                    null_mut(),
-                )
-            },
-            "Required Windows process isolation unavailable",
-        )
+    fn add<T>(&mut self, name: u32, value: &T) -> Result<()> {
+        check(unsafe {
+            UpdateProcThreadAttribute(
+                self.0.as_mut_ptr().cast(),
+                0,
+                name as usize,
+                (value as *const T).cast(),
+                size_of_val(value),
+                null_mut(),
+                null_mut(),
+            )
+        })?;
+        Ok(())
     }
 }
 
-impl Drop for AttributeList {
+impl Drop for Attributes {
     fn drop(&mut self) {
         unsafe {
             DeleteProcThreadAttributeList(self.0.as_mut_ptr().cast());
@@ -212,369 +116,244 @@ impl Drop for AttributeList {
     }
 }
 
-struct Workspace(PathBuf);
-
-impl Drop for Workspace {
-    fn drop(&mut self) {
-        // The container never had directory write/delete rights. Remove only
-        // the deterministic files we created, then the now-empty directory.
-        for name in [
-            IMAGE,
-            REPORT,
-            "cpuz.ini",
-            "fixture.txt",
-            "all-packages.txt",
-            "restricted-packages.txt",
-        ] {
-            let _ = fs::remove_file(self.0.join(name));
+// Encode one argument for the standard Windows C runtime argv parser.
+fn quote(argument: &OsStr, command: &mut Vec<u16>) {
+    const SLASH: u16 = b'\\' as u16;
+    const QUOTE: u16 = b'"' as u16;
+    command.push(QUOTE);
+    let mut slashes = 0;
+    for unit in argument.encode_wide() {
+        if unit == SLASH {
+            slashes += 1;
+            continue;
         }
-        let _ = fs::remove_dir(&self.0);
+        command.extend(std::iter::repeat_n(
+            SLASH,
+            slashes * if unit == QUOTE { 2 } else { 1 },
+        ));
+        slashes = 0;
+        if unit == QUOTE {
+            command.push(SLASH);
+        }
+        command.push(unit);
     }
+    command.extend(std::iter::repeat_n(SLASH, 2 * slashes));
+    command.push(QUOTE);
 }
 
-fn local_ntfs(path: &Path) -> Result<Vec<File>> {
-    let directories = super::lock_directories(path)?;
-    let handle = directories
-        .last()
-        .context("No locked temporary directory")?;
-    let mut root = [0u16; 512];
-    let mut fs_type = [0u16; 32];
-    check(
-        unsafe { GetVolumePathNameW(wide(path).as_ptr(), root.as_mut_ptr(), root.len() as u32) },
-        "Cannot identify the temporary volume",
-    )?;
-    check(
-        unsafe {
-            GetVolumeInformationByHandleW(
-                handle.as_raw_handle(),
-                null_mut(),
-                0,
-                null_mut(),
-                null_mut(),
-                null_mut(),
-                fs_type.as_mut_ptr(),
-                fs_type.len() as u32,
-            )
-        },
-        "Cannot check temporary volume permissions",
-    )?;
+fn environment(capture: &Path) -> Result<Vec<u16>> {
+    let mut system = [0u16; 260];
+    let len =
+        unsafe { GetSystemWindowsDirectoryW(system.as_mut_ptr(), system.len() as u32) } as usize;
     ensure!(
-        unsafe { GetDriveTypeW(root.as_ptr()) } == DRIVE_FIXED
-            && fs_type.starts_with(&[78, 84, 70, 83, 0]),
-        "A fixed local NTFS temporary directory is required"
+        len > 0 && len < system.len(),
+        "Windows directory unavailable"
     );
-    Ok(directories)
+    let windows = OsString::from_wide(&system[..len]);
+    let path = Path::new(&windows).join("System32");
+    // This block is constructed from scratch. No process or user environment
+    // variables, including provider keys, are inherited.
+    let mut env = Vec::new();
+    for (name, value) in [
+        ("Path=", path.as_os_str()),
+        ("SystemRoot=", windows.as_os_str()),
+        ("TEMP=", capture.as_os_str()),
+        ("TMP=", capture.as_os_str()),
+        ("WINDIR=", windows.as_os_str()),
+    ] {
+        env.extend(name.encode_utf16().chain(value.encode_wide()).chain([0]));
+    }
+    env.push(0);
+    Ok(env)
 }
 
-pub(super) fn run(image: &[u8], config: &[u8], cancelled: &AtomicBool) -> Result<Vec<u8>> {
-    run_profile(
-        image,
-        Some(("cpuz.ini", config)),
-        "-txt=report",
-        cancelled,
-        Duration::from_secs(30),
-    )
+#[derive(Debug)]
+pub(super) struct Outcome {
+    pub status: &'static str,
+    pub exit_code: Option<u32>,
 }
 
-fn run_profile(
-    image: &[u8],
-    config: Option<(&str, &[u8])>,
-    args: &str,
-    cancelled: &AtomicBool,
+pub(super) fn run(
+    image: &Path,
+    args: &[String],
+    cwd: &Path,
+    capture: &Path,
+    gui: bool,
     timeout: Duration,
-) -> Result<Vec<u8>> {
-    ensure!(!cancelled.load(Ordering::Acquire), "Diagnostic cancelled");
-    let temp = std::env::temp_dir();
-    let _parent = local_ntfs(&temp)?;
-    let id = uuid::Uuid::new_v4().simple().to_string();
-    let profile = Profile::new(&id)?;
-    let sid = profile.sid_string()?;
-    // Protected DACL: owner and SYSTEM control the stage. Its own container
-    // SID can only list/read/execute here. No customer paths are mapped.
-    let acl = format!("D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;GRGX;;;{sid})");
-    let directory = temp.join(format!("NoahDiagnostic-{id}"));
-    let permissions = Descriptor::new(&acl)?;
-    check(
-        unsafe { CreateDirectoryW(wide(&directory).as_ptr(), &permissions.0) },
-        "Failed to create private diagnostic folder",
-    )?;
-    let workspace = Workspace(directory);
-    let executable = workspace.0.join(IMAGE);
-    fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&executable)?
-        .write_all(image)?;
-    if let Some((name, data)) = config {
-        fs::OpenOptions::new()
+    cancelled: &AtomicBool,
+) -> Result<Outcome> {
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(Outcome {
+            status: "cancelled",
+            exit_code: None,
+        });
+    }
+    let job = handle(unsafe { CreateJobObjectW(null(), null()) })?;
+    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+    check(unsafe {
+        SetInformationJobObject(
+            job.as_raw_handle(),
+            JobObjectExtendedLimitInformation,
+            (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
+            size_of_val(&limits) as u32,
+        )
+    })?;
+
+    let output = |name| {
+        OpenOptions::new()
             .write(true)
             .create_new(true)
-            .open(workspace.0.join(name))?
-            .write_all(data)?;
-    }
-    #[cfg(test)]
-    if config.is_some_and(|(name, _)| name == "fixture.txt") {
-        for (name, group) in [
-            ("all-packages.txt", "S-1-15-2-1"),
-            ("restricted-packages.txt", "S-1-15-2-2"),
-        ] {
-            let descriptor = Descriptor::new(&format!(
-                "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;GR;;;WD)(A;;GR;;;{group})"
-            ))?;
-            drop(handle(
-                unsafe {
-                    CreateFileW(
-                        wide(workspace.0.join(name)).as_ptr(),
-                        FILE_GENERIC_WRITE,
-                        0,
-                        &descriptor.0,
-                        CREATE_NEW,
-                        FILE_ATTRIBUTE_NORMAL,
-                        null_mut(),
-                    )
-                },
-                "Cannot create AppContainer group fixture",
-            )?);
-        }
-    }
-    let report = workspace.0.join(REPORT);
-    // Only this precreated file has a writable ACL and low integrity label.
-    // GRGW intentionally omits DELETE, WRITE_DAC and WRITE_OWNER.
-    let output_security = Descriptor::new(&format!(
-        "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;GRGW;;;{sid})S:(ML;;NW;;;LW)"
-    ))?;
-    drop(handle(
-        unsafe {
-            CreateFileW(
-                wide(&report).as_ptr(),
-                FILE_GENERIC_WRITE,
-                0,
-                &output_security.0,
-                CREATE_NEW,
-                FILE_ATTRIBUTE_NORMAL,
-                null_mut(),
-            )
-        },
-        "Cannot create restricted report file",
-    )?);
-    run_process(
-        &profile,
-        &workspace.0,
-        &executable,
-        args,
-        cancelled,
-        timeout,
-    )?;
-    super::read_bounded(&report, MAX_REPORT)
-}
-
-fn environment(directory: &Path) -> Result<Vec<u16>> {
-    let mut windows = [0u16; 260];
-    let n =
-        unsafe { GetSystemWindowsDirectoryW(windows.as_mut_ptr(), windows.len() as u32) } as usize;
-    ensure!(n > 0 && n < windows.len(), "System directory unavailable");
-    let staged_home: Vec<u16> = directory.as_os_str().encode_wide().collect();
-    ensure!(
-        n > 3 && windows[1] == u16::from(b':') && staged_home.get(1) == Some(&u16::from(b':')),
-        "A drive-letter Windows profile is required"
-    );
-    let profile_directory = |name| -> Result<Vec<u16>> {
-        let path = PathBuf::from(std::env::var_os(name).context("Missing Windows profile path")?);
-        ensure!(path.is_absolute(), "Invalid Windows profile path");
-        Ok(path.as_os_str().encode_wide().collect())
+            .open(capture.join(name))
     };
-    let profile = profile_directory("USERPROFILE")?;
-    let local = profile_directory("LOCALAPPDATA")?;
-    let roaming = profile_directory("APPDATA")?;
-    let mut system_path = windows[..n].to_vec();
-    system_path.extend(r"\System32".encode_utf16());
-    let mut entries = Vec::new();
-    // AppContainer process creation requires profile variables even with an
-    // explicit block. Windows uses the three profile locations to initialize
-    // per-package directories. TEMP and TMP remain in the private stage.
-    // No parent variables or handles are inherited.
-    for (name, value) in [
-        ("APPDATA=", roaming.as_slice()),
-        ("HOMEDRIVE=", &staged_home[..2]),
-        ("HOMEPATH=", &staged_home[2..]),
-        ("LOCALAPPDATA=", local.as_slice()),
-        ("PATH=", system_path.as_slice()),
-        ("SystemDrive=", &windows[..2]),
-        ("SystemRoot=", &windows[..n]),
-        ("TEMP=", staged_home.as_slice()),
-        ("TMP=", staged_home.as_slice()),
-        ("USERPROFILE=", profile.as_slice()),
-        ("WINDIR=", &windows[..n]),
-    ] {
-        entries.extend(name.encode_utf16().chain(value.iter().copied()).chain([0]));
+    let stdout = output("stdout.txt")?;
+    let stderr = output("stderr.txt")?;
+    let stdin = File::open("NUL")?;
+    let io = [
+        stdin.as_raw_handle(),
+        stdout.as_raw_handle(),
+        stderr.as_raw_handle(),
+    ];
+    for h in io {
+        check(unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })?;
     }
-    entries.push(0);
-    Ok(entries)
-}
 
-fn verify_token(process: HANDLE, expected_sid: PSID) -> Result<()> {
-    let mut raw = null_mut();
-    check(
-        unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) },
-        "Cannot inspect diagnostic process token",
-    )?;
-    let token = handle(raw, "Cannot retain diagnostic process token")?;
-    let mut package = [0usize; 16];
-    let mut length = 0;
-    check(
-        unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenAppContainerSid,
-                package.as_mut_ptr().cast(),
-                size_of_val(&package) as u32,
-                &mut length,
-            )
-        },
-        "Cannot verify the diagnostic AppContainer SID",
-    )?;
-    let package = unsafe { &*package.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
-    ensure!(
-        !package.TokenAppContainer.is_null()
-            && unsafe { EqualSid(package.TokenAppContainer, expected_sid) } != 0,
-        "The diagnostic token has the wrong package identity"
-    );
-    let mut length = 0;
-    unsafe {
-        GetTokenInformation(
-            token.as_raw_handle(),
-            TokenCapabilities,
-            null_mut(),
-            0,
-            &mut length,
-        );
-    }
-    ensure!(
-        (4..=4096).contains(&length),
-        "Cannot determine diagnostic token capabilities"
-    );
-    let mut capabilities = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
-    check(
-        unsafe {
-            GetTokenInformation(
-                token.as_raw_handle(),
-                TokenCapabilities,
-                capabilities.as_mut_ptr().cast(),
-                length,
-                &mut length,
-            )
-        },
-        "Cannot verify diagnostic token capabilities",
-    )?;
-    ensure!(
-        capabilities[0] as u32 == 0,
-        "The diagnostic token has capabilities"
-    );
-    Ok(())
-}
-
-fn run_process(
-    profile: &Profile,
-    directory: &Path,
-    image: &Path,
-    args: &str,
-    cancelled: &AtomicBool,
-    timeout: Duration,
-) -> Result<()> {
-    let job = handle(
-        unsafe { CreateJobObjectW(null(), null()) },
-        "Cannot create diagnostic job",
-    )?;
-    let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
-    limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
-        | JOB_OBJECT_LIMIT_ACTIVE_PROCESS
-        | JOB_OBJECT_LIMIT_PROCESS_MEMORY;
-    limits.BasicLimitInformation.ActiveProcessLimit = 1;
-    limits.ProcessMemoryLimit = 256 * 1024 * 1024;
-    check(
-        unsafe {
-            SetInformationJobObject(
-                job.as_raw_handle(),
-                JobObjectExtendedLimitInformation,
-                (&limits as *const JOBOBJECT_EXTENDED_LIMIT_INFORMATION).cast(),
-                size_of_val(&limits) as u32,
-            )
-        },
-        "Cannot limit diagnostic process lifetime",
-    )?;
-    let capabilities = SECURITY_CAPABILITIES {
-        AppContainerSid: profile.sid,
-        ..Default::default()
-    };
-    let lpac = PROCESS_CREATION_ALL_APPLICATION_PACKAGES_OPT_OUT;
-    let no_children = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
-    let job_list = [job.as_raw_handle()];
-    let mut attributes = AttributeList::new()?;
-    attributes.add(PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &capabilities)?;
-    attributes.add(PROC_THREAD_ATTRIBUTE_ALL_APPLICATION_PACKAGES_POLICY, &lpac)?;
-    attributes.add(PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &no_children)?;
-    attributes.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &job_list)?;
+    let jobs = [job.as_raw_handle()];
+    let mut attrs = Attributes::new()?;
+    attrs.add(PROC_THREAD_ATTRIBUTE_JOB_LIST, &jobs)?;
+    attrs.add(PROC_THREAD_ATTRIBUTE_HANDLE_LIST, &io)?;
     let mut startup = STARTUPINFOEXW::default();
     startup.StartupInfo.cb = size_of::<STARTUPINFOEXW>() as u32;
-    startup.StartupInfo.dwFlags = STARTF_USESHOWWINDOW;
-    startup.lpAttributeList = attributes.0.as_mut_ptr().cast();
-    let mut proc = PROCESS_INFORMATION::default();
-    let mut command = wide(format!("{IMAGE} {args}"));
-    let env = environment(directory)?;
-    check(
-        unsafe {
-            CreateProcessW(
-                wide(image).as_ptr(),
-                command.as_mut_ptr(),
-                null(),
-                null(),
-                0,
-                EXTENDED_STARTUPINFO_PRESENT
-                    | CREATE_SUSPENDED
-                    | CREATE_NO_WINDOW
-                    | CREATE_UNICODE_ENVIRONMENT,
-                env.as_ptr().cast::<c_void>(),
-                wide(directory).as_ptr(),
-                &startup.StartupInfo,
-                &mut proc,
-            )
-        },
-        "Could not start the confined diagnostic",
-    )?;
-    let process = handle(proc.hProcess, "Missing diagnostic process handle")?;
-    let thread = handle(proc.hThread, "Missing diagnostic thread handle")?;
-    let result = (|| {
-        verify_token(process.as_raw_handle(), profile.sid)?;
-        ensure!(!cancelled.load(Ordering::Acquire), "Diagnostic cancelled");
-        ensure!(
-            unsafe { ResumeThread(thread.as_raw_handle()) } == 1,
-            "Could not resume diagnostic process"
-        );
-        let deadline = Instant::now() + timeout;
-        loop {
-            ensure!(!cancelled.load(Ordering::Acquire), "Diagnostic cancelled");
-            ensure!(Instant::now() < deadline, "Diagnostic timed out");
-            match unsafe { WaitForSingleObject(process.as_raw_handle(), 100) } {
-                WAIT_OBJECT_0 => break,
-                WAIT_TIMEOUT => continue,
-                _ => bail!("Could not wait for diagnostic process"),
-            }
+    startup.StartupInfo.dwFlags = STARTF_USESTDHANDLES;
+    startup.StartupInfo.hStdInput = io[0];
+    startup.StartupInfo.hStdOutput = io[1];
+    startup.StartupInfo.hStdError = io[2];
+    startup.lpAttributeList = attrs.0.as_mut_ptr().cast();
+
+    let mut command = Vec::new();
+    quote(image.as_os_str(), &mut command);
+    for arg in args {
+        command.push(b' ' as u16);
+        quote(arg.as_ref(), &mut command);
+    }
+    command.push(0);
+    ensure!(command.len() < 32767, "Diagnostic command line is too long");
+    let env = environment(capture)?;
+    let mut process = PROCESS_INFORMATION::default();
+    let flags = EXTENDED_STARTUPINFO_PRESENT
+        | CREATE_SUSPENDED
+        | CREATE_UNICODE_ENVIRONMENT
+        | if gui { 0 } else { CREATE_NO_WINDOW };
+    let created = check(unsafe {
+        CreateProcessW(
+            wide(image).as_ptr(),
+            command.as_mut_ptr(),
+            null(),
+            null(),
+            1,
+            flags,
+            env.as_ptr().cast::<c_void>(),
+            wide(cwd).as_ptr(),
+            &startup.StartupInfo,
+            &mut process,
+        )
+    });
+    if let Err(error) = created {
+        if error.raw_os_error() == Some(740) {
+            return Ok(Outcome {
+                status: "elevation_required",
+                exit_code: None,
+            });
         }
-        let mut code = 0;
-        check(
-            unsafe { GetExitCodeProcess(process.as_raw_handle(), &mut code) },
-            "Could not read diagnostic exit code",
-        )?;
-        ensure!(code == 0, "Diagnostic exited unsuccessfully ({code:#x})");
-        Ok(())
-    })();
-    if result.is_err() {
-        unsafe {
-            TerminateJobObject(job.as_raw_handle(), 1);
-            WaitForSingleObject(process.as_raw_handle(), 5000);
+        return Err(error).context("Windows refused the diagnostic process");
+    }
+    let process_handle = handle(process.hProcess)?;
+    let thread = handle(process.hThread)?;
+    // The job and curated inherited handles are assigned atomically at creation.
+    // The job remains alive through cleanup, including errors during resume.
+    ensure!(
+        unsafe { ResumeThread(thread.as_raw_handle()) } == 1,
+        "Could not resume diagnostic"
+    );
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        if cancelled.load(Ordering::Acquire) {
+            break "cancelled";
+        }
+        if Instant::now() >= deadline {
+            break "timed_out";
+        }
+        if stdout.metadata()?.len() > CAPTURE_LIMIT || stderr.metadata()?.len() > CAPTURE_LIMIT {
+            break "output_limit";
+        }
+        match unsafe { WaitForSingleObject(process_handle.as_raw_handle(), 50) } {
+            WAIT_OBJECT_0 => break "completed",
+            WAIT_TIMEOUT => continue,
+            _ => return Err(io::Error::last_os_error()).context("Could not wait for diagnostic"),
+        }
+    };
+    let mut code = 0;
+    if status == "completed" {
+        check(unsafe { GetExitCodeProcess(process_handle.as_raw_handle(), &mut code) })?;
+    }
+    // Stop any descendants even if the primary process exited successfully.
+    check(unsafe { TerminateJobObject(job.as_raw_handle(), 1) })?;
+    unsafe {
+        WaitForSingleObject(process_handle.as_raw_handle(), 5000);
+    }
+    drop(job);
+    for output in [stdout, stderr] {
+        if output.metadata()?.len() > CAPTURE_LIMIT {
+            output.set_len(CAPTURE_LIMIT)?;
         }
     }
-    result
+    Ok(Outcome {
+        status,
+        exit_code: (status == "completed").then_some(code),
+    })
+}
+
+pub(super) fn copy_report(path: &Path, capture: &Path) -> Result<Vec<u8>> {
+    let content = super::read_bounded(path, CAPTURE_LIMIT)?;
+    fs::write(capture.join("report.txt"), &content)?;
+    Ok(content)
+}
+
+pub(super) fn file_version(path: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
+    };
+    let _locked = super::open_plain(path).ok()?;
+    let path = wide(path);
+    let len = unsafe { GetFileVersionInfoSizeW(path.as_ptr(), null_mut()) };
+    if !(1..=1024 * 1024).contains(&len) {
+        return None;
+    }
+    let mut buffer = vec![0u32; (len as usize).div_ceil(size_of::<u32>())];
+    check(unsafe { GetFileVersionInfoW(path.as_ptr(), 0, len, buffer.as_mut_ptr().cast()) })
+        .ok()?;
+    let mut data = null_mut();
+    let mut size = 0;
+    check(unsafe {
+        VerQueryValueW(
+            buffer.as_ptr().cast(),
+            wide(r"\").as_ptr(),
+            &mut data,
+            &mut size,
+        )
+    })
+    .ok()?;
+    if data.is_null() || size < size_of::<VS_FIXEDFILEINFO>() as u32 {
+        return None;
+    }
+    let version = unsafe { data.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
+    Some(format!(
+        "{}.{}.{}.{}",
+        version.dwFileVersionMS >> 16,
+        version.dwFileVersionMS & 65535,
+        version.dwFileVersionLS >> 16,
+        version.dwFileVersionLS & 65535
+    ))
 }
 
 #[cfg(test)]
@@ -582,61 +361,112 @@ mod tests {
     use super::*;
 
     #[test]
-    #[ignore = "requires the Windows lab probe built by scripts/test-portable-runner.ps1"]
-    fn blocks_host_files_children_network_and_inherited_credentials() {
-        let probe = std::env::var_os("NOAH_PORTABLE_PROBE")
-            .expect("The test script must supply its own probe");
-        let image = super::super::read_bounded(Path::new(&probe), 2 * 1024 * 1024).unwrap();
-        let private = tempfile::tempdir().unwrap();
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let local = listener.local_addr().unwrap();
-        // Prove the loopback target accepts connections outside the container.
-        std::net::TcpStream::connect(local).unwrap();
-        drop(listener.accept().unwrap());
+    #[ignore = "requires the native CLI and GUI fixtures built by test-portable-runner.ps1"]
+    fn native_runner_launches_gui_and_cli_with_curated_environment_and_job() {
+        let fixtures = PathBuf::from(std::env::var_os("NOAH_NATIVE_FIXTURES").unwrap());
         assert!(std::env::var_os("NOAH_TEST_SECRET").is_some());
-        let mut fixture = wide(local.port().to_string());
-        let mut paths = Vec::new();
-        for name in [
-            "foto.jpg",
-            "video.mp4",
-            "documento.pdf",
-            "dati.zip",
-            "posta.eml",
-        ] {
-            let path = private.path().join(name);
-            fs::write(&path, b"PRIVATE_SYNTHETIC_NOAH_TEST").unwrap();
-            fixture.extend(wide(&path));
-            paths.push(path);
-        }
-        fixture.push(0);
-        let fixture: Vec<_> = fixture.into_iter().flat_map(u16::to_le_bytes).collect();
+        let scratch = tempfile::tempdir().unwrap();
+        let working = scratch.path().join("diagnosi à");
+        fs::create_dir(&working).unwrap();
         let cancelled = AtomicBool::new(false);
-        let report = run_profile(
-            &image,
-            Some(("fixture.txt", &fixture)),
-            "",
-            &cancelled,
-            Duration::from_secs(8),
-        )
-        .expect("the real confined probe must write its report");
-        assert!(std::str::from_utf8(&report)
-            .unwrap()
-            .contains("Number of threads: 8"));
-        for path in paths {
-            assert_eq!(fs::read(path).unwrap(), b"PRIVATE_SYNTHETIC_NOAH_TEST");
+        for (name, gui) in [("probe.exe", false), ("gui.exe", true)] {
+            let capture = scratch.path().join(name);
+            fs::create_dir(&capture).unwrap();
+            let result = run(
+                &fixtures.join(name),
+                &["arg with space".into(), "quote\"\\ท้าย".into()],
+                &working,
+                &capture,
+                gui,
+                Duration::from_secs(8),
+                &cancelled,
+            )
+            .unwrap();
+            assert_eq!(result.status, "completed");
+            assert_eq!(result.exit_code, Some(7));
+            assert_eq!(
+                fs::read_to_string(capture.join("stdout.txt")).unwrap(),
+                "stdout marker\n"
+            );
+            assert_eq!(
+                fs::read_to_string(capture.join("stderr.txt")).unwrap(),
+                "stderr marker\n"
+            );
+            assert_eq!(
+                copy_report(&working.join("output.txt"), &capture).unwrap(),
+                b"private report marker"
+            );
         }
-        let failure = run_profile(
-            &image,
-            None,
-            "-wait",
+        let capture = scratch.path().join("timeout");
+        fs::create_dir(&capture).unwrap();
+        let result = run(
+            &fixtures.join("probe.exe"),
+            &["tree".into()],
+            &working,
+            &capture,
+            false,
+            Duration::from_millis(600),
             &cancelled,
-            Duration::from_millis(300),
         )
-        .unwrap_err();
-        assert_eq!(failure.to_string(), "Diagnostic timed out");
-        let cancelled = AtomicBool::new(true);
-        let failure =
-            run_profile(&image, None, "-wait", &cancelled, Duration::from_secs(30)).unwrap_err();
-        assert_eq!(failure.to_string(), "Diagnostic cancelled");
+        .unwrap();
+        assert_eq!(result.status, "timed_out");
+        let pids = fs::read_to_string(capture.join("stdout.txt")).unwrap();
+        assert!(
+            !pids.is_empty(),
+            "fixture must start a child before timing out"
+        );
+        for pid in pids.lines() {
+            use windows_sys::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE};
+            if let Ok(process) =
+                handle(unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid.parse().unwrap()) })
+            {
+                assert_eq!(
+                    unsafe { WaitForSingleObject(process.as_raw_handle(), 5000) },
+                    WAIT_OBJECT_0
+                );
+            }
+        }
+        let capture = scratch.path().join("cancel");
+        fs::create_dir(&capture).unwrap();
+        std::thread::scope(|scope| {
+            scope.spawn(|| {
+                std::thread::sleep(Duration::from_millis(600));
+                cancelled.store(true, Ordering::Release);
+            });
+            assert_eq!(
+                run(
+                    &fixtures.join("probe.exe"),
+                    &["sleep".into()],
+                    &working,
+                    &capture,
+                    false,
+                    Duration::from_secs(8),
+                    &cancelled
+                )
+                .unwrap()
+                .status,
+                "cancelled"
+            );
+        });
+        let capture = scratch.path().join("uac");
+        fs::create_dir(&capture).unwrap();
+        if !elevated().unwrap() {
+            assert_eq!(
+                run(
+                    &fixtures.join("admin.exe"),
+                    &[],
+                    &working,
+                    &capture,
+                    true,
+                    Duration::from_secs(8),
+                    &AtomicBool::new(false)
+                )
+                .unwrap()
+                .status,
+                "elevation_required"
+            );
+        }
     }
+
+    use std::path::PathBuf;
 }

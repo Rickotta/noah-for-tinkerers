@@ -385,21 +385,24 @@ pub fn run() {
             let knowledge_dir = knowledge::init_knowledge_dir(&app_dir)
                 .expect("Failed to create knowledge directory");
 
-            let portable_catalog = portable.as_ref().map(|portable| {
-                let catalog = Arc::new(portable_tools::Catalog::new(portable));
+            let portable_catalog = if let Some(portable) = &portable {
+                Some(Arc::new(portable_tools::Catalog::new(portable)))
+            } else if cfg!(windows) {
+                portable::ensure_dir(&app_dir.join("Tools"))?;
+                Some(Arc::new(portable_tools::Catalog::at_root(&app_dir)))
+            } else { None };
+            if let Some(catalog) = &portable_catalog {
                 let startup_catalog = Arc::clone(&catalog);
                 tauri::async_runtime::spawn_blocking(move || {
                     let _ = startup_catalog.discover_names();
                 });
-                catalog
-            });
+            }
             #[cfg(windows)]
             let diagnostic_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut router = ToolRouter::new();
             if let Some((portable, catalog)) = portable.as_ref().zip(portable_catalog.as_ref()) {
                 portable_tools::register(&mut router, portable, Arc::clone(catalog));
-                #[cfg(windows)]
-                portable_tools::runner_tool::register(&mut router, Arc::clone(catalog), Arc::clone(&diagnostic_cancelled));
+
             } else {
                 let conn = db_arc.blocking_lock();
                 journal::run_file_migrations(&conn, &knowledge_dir)?;
@@ -408,6 +411,10 @@ pub fn run() {
                 router.register(Box::new(knowledge::KnowledgeSearchTool::new(knowledge_dir.clone())));
                 router.register(Box::new(knowledge::KnowledgeReadTool::new(knowledge_dir.clone())));
                 router.register(Box::new(web_fetch::WebFetchTool));
+            }
+            #[cfg(windows)]
+            if let Some(catalog) = &portable_catalog {
+                portable_tools::runner_tool::register(&mut router, Arc::clone(catalog), app_dir.join("Reports"), Arc::clone(&diagnostic_cancelled));
             }
             ui_tools::register_ui_tools(&mut router);
             if is_portable {
@@ -450,9 +457,10 @@ pub fn run() {
             );
             if is_portable {
                 orchestrator.enable_portable();
-                #[cfg(windows)]
-                orchestrator.share_cancelled_flag(diagnostic_cancelled);
+
             }
+            #[cfg(windows)]
+            orchestrator.share_cancelled_flag(diagnostic_cancelled);
             let cancelled = orchestrator.cancelled_flag();
 
             // Build the scanner manager with registered scanners.
