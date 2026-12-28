@@ -71,13 +71,8 @@ jobs:
       - name: Package portable Windows x64 with official Fixed Version runtime
         run: |
           ./scripts/package-portable.ps1 -Executable target/x86_64-pc-windows-msvc/release/noah-desktop.exe -OutputZip Noah-Portable-Windows-x64.zip -SmokeTest
-      - name: Publish fork-only prerelease
-        if: inputs.publish_prerelease == true
-        env:
-          GH_TOKEN: ${{ github.token }}
+      - name: Prepare Windows artifacts and checksums
         run: |
-          $branchHead = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/$env:GITHUB_REF_NAME" --jq '.object.sha'
-          if ($LASTEXITCODE -ne 0 -or $branchHead -ne $env:GITHUB_SHA) { throw 'The tested commit is no longer the branch head.' }
           $bundle = Get-ChildItem target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter '*-setup.exe'
           if (@($bundle).Count -ne 1) { throw 'Expected exactly one NSIS setup executable.' }
           $installer = 'Noah-Trial-Windows-x64-setup.exe'
@@ -86,5 +81,25 @@ jobs:
           $portable = 'Noah-Portable-Windows-x64.zip'
           $portableChecksum = (Get-FileHash -Algorithm SHA256 $portable).Hash.ToLowerInvariant()
           @("$checksum  $installer", "$portableChecksum  $portable") | Set-Content -Encoding ascii SHA256SUMS.txt
+      - name: Upload Windows test candidate
+        uses: actions/upload-artifact@v4
+        with:
+          name: noah-windows-x64-${{ github.sha }}
+          path: |
+            Noah-Trial-Windows-x64-setup.exe
+            Noah-Portable-Windows-x64.zip
+            SHA256SUMS.txt
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 7
+      - name: Publish fork-only prerelease
+        if: inputs.publish_prerelease == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $branchHead = gh api "repos/$env:GITHUB_REPOSITORY/git/ref/heads/$env:GITHUB_REF_NAME" --jq '.object.sha'
+          if ($LASTEXITCODE -ne 0 -or $branchHead -ne $env:GITHUB_SHA) { throw 'The tested commit is no longer the branch head.' }
+          $installer = 'Noah-Trial-Windows-x64-setup.exe'
+          $portable = 'Noah-Portable-Windows-x64.zip'
           $tag = "windows-trial-$($env:GITHUB_SHA.Substring(0, 12))"
           gh release create $tag $installer $portable SHA256SUMS.txt --repo $env:GITHUB_REPOSITORY --target $env:GITHUB_SHA --prerelease --latest=false --title 'Noah Portable and Installer Windows x64' --notes-file docs/PORTABLE.md

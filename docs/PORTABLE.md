@@ -80,8 +80,12 @@ distruttivi richiedono conferma ogni volta.
 Noah può consultare documenti TXT e Markdown inclusi nella cartella
 dell'utility. Dalla chat può salvare, dopo conferma, una bozza
 `Nome.noah-proposal.json` con i flag letterali trovati nel documento.
-La bozza è inattiva. Per attivarla, verifica le opzioni e gli eventuali
-valori richiesti, poi salvala come `Nome.noah.json`.
+La bozza è inattiva. Per opzioni senza valori, chiedi di attivarla dalla
+chat. Noah mostra percorso, opzioni e SHA-256 prima della conferma. Il
+profilo attivato è legato all'immagine verificata e richiede conferma
+a ogni avvio. Per opzioni con valori, verifica la documentazione e
+prepara manualmente `Nome.noah.json`. Un profilo attivo esistente
+richiede revisione locale prima di essere sostituito.
 
 ### UAC, risultati e limiti
 
@@ -93,17 +97,19 @@ nel Job Object dell'helper. Se un programma senza profilo elevato
 restituisce l'errore Windows 740, Noah segnala la necessità di un
 profilo esplicito. Un rifiuto del prompt interrompe l'avvio.
 
-Stdout, stderr e il report acquisito restano in
-`Reports/diagnostic-<id>/`. Il troncamento dell'output non termina il
-processo. Noah aspetta i figli del launcher, anche se il primo EXE
-termina prima. Timeout e annullamento chiudono il Job Object.
+L'avvio restituisce un ID di lavoro. Puoi usare la chat mentre un programma
+GUI resta aperto. Chiedi lo stato o l'annullamento del lavoro nella
+stessa sessione. Timeout e annullamento chiudono il Job Object.
+Stdout, stderr e report restano in
+`Reports/session-<hash>/diagnostic-<id>/`. Il troncamento dell'output
+lascia proseguire il processo. Noah aspetta anche i figli del launcher.
 
-Noah analizza localmente TXT, CSV, JSON, XML e HTML. I report vengono
-letti come dati. L'analisi generica invia al provider il formato, le
-dimensioni, il conteggio delle osservazioni e le sole metriche tipizzate
-riconosciute. Il risultato distingue l'avvio, l'esito del processo,
-l'acquisizione e la diagnosi. Un codice di uscita pari a zero non implica
-una diagnosi riuscita.
+Noah analizza localmente TXT, CSV, JSON, XML e HTML. La chat riceve
+misure tipizzate, numeri di riga o campo e pagine su richiesta. I
+nominativi, i seriali e il testo grezzo restano locali. Il risultato
+distingue avvio, esito del processo, acquisizione e conclusione
+diagnostica. Per configurare il consumo consulta il
+[budget diagnostico](ROADMAP.md#budget-diagnostico).
 
 Le utility native possono accedere ai file, ai dispositivi e alla rete
 con i diritti del loro account. L'approvazione copre l'EXE e il profilo.
@@ -120,9 +126,11 @@ Studio Build Tools, Windows SDK e gli asset frontend. La prova UAC per
 Il workflow di prerelease esegue questi test prima di creare i pacchetti.
 Il test aggiuntivo `scripts/test-diagnostic-uac.ps1` verifica il passaggio
 via `runas` sulla build compilata. Da un account standard, usa
-`-AllowPrompt` per provare interattivamente consenso e annullamento.
+`-AllowPrompt` per accettare il prompt quando richiesto. Per provare il
+rifiuto, ripeti con `-AllowPrompt -ExpectDenial` e scegli **No**.
 
-Rimangono rilevanti le prove fisiche su Windows 10 e 11 x64 e su USB NTFS
+La [matrice di accettazione](ROADMAP.md#p6--collaudo-su-pc-windows) distingue
+le fixture dai controlli sul campo. Rimangono da eseguire le prove fisiche su Windows 10 e 11 x64 e su USB NTFS
 ed exFAT, i requisiti dei driver delle singole utility e l'uso dei provider
 con chiavi reali. Lo ZIP contiene il runtime WebView2 Fixed Version.
 L'edizione installabile conserva l'installer WebView2 offline.

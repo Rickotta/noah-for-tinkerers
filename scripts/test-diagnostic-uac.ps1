@@ -2,12 +2,16 @@
 param(
     [Parameter(Mandatory)][string]$Application,
     [Parameter(Mandatory)][string]$Fixture,
-    [switch]$AllowPrompt
+    [switch]$AllowPrompt,
+    [switch]$ExpectDenial
 )
 $ErrorActionPreference = 'Stop'
 $built = (Resolve-Path -LiteralPath $Application).Path
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if ($ExpectDenial -and ($elevated -or !$AllowPrompt)) {
+    throw 'Use -ExpectDenial with -AllowPrompt from a standard Windows token.'
+}
 $root = Join-Path $env:TEMP ("NoahUacTest-" + [guid]::NewGuid().ToString('N'))
 $tools = Join-Path $root 'Tools'
 $capture = Join-Path $root 'Results'
@@ -66,6 +70,14 @@ try {
             throw ('No UAC result was written. Prompt helper exit code: ' + $process.ExitCode)
         }
         $outcome = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
+        if ($ExpectDenial) {
+            if ($outcome.launched -or $outcome.status -ne 'elevation_denied' -or
+                (Test-Path -LiteralPath (Join-Path $tools 'output.txt'))) {
+                throw ('Unexpected outcome after UAC denial: ' + ($outcome | ConvertTo-Json -Compress))
+            }
+            Write-Output 'UAC denial prevented the diagnostic from launching or writing the report.'
+            return
+        }
         if (!$outcome.launched -or $outcome.status -ne 'nonzero_exit' -or $outcome.exit_code -ne 7) {
             throw ('Unexpected elevation result: ' + ($outcome | ConvertTo-Json -Compress))
         }
