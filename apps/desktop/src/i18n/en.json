@@ -522,7 +522,7 @@
     "status": {
       "documentation": "Documentation",
       "rejected": "Rejected",
-      "archive_only": "Archive checked for inventory only",
+      "archive_only": "Archive validated for import",
       "unverified": "Unverified",
       "recognised": "Name recognised, identity unverified",
       "identity_changed": "Hash changed",
@@ -539,6 +539,11 @@
     "identityHelp": "Compare this hash with a trusted source. Recording it establishes file identity only.",
     "version": "Version (optional)",
     "recordHash": "Record this hash",
-    "reviewIdentity": "Review file identity"
+    "reviewIdentity": "Review file identity",
+    "importArchive": "Import ZIP",
+    "importArchiveHelp": "Files will be extracted into Tools/Imported. Verify their hashes separately before reviewing their identities.",
+    "confirmImport": "Extract files",
+    "previewDocument": "Read local text",
+    "closeDocument": "Close preview"
   }
 }

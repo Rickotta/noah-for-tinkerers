@@ -522,7 +522,7 @@
     "status": {
       "documentation": "Documentazione",
       "rejected": "Respinto",
-      "archive_only": "Archivio controllato per il solo inventario",
+      "archive_only": "Archivio verificato per l’importazione",
       "unverified": "Da verificare",
       "recognised": "Nome riconosciuto, identità da verificare",
       "identity_changed": "Hash cambiato",
@@ -539,6 +539,11 @@
     "identityHelp": "Confronta l’hash con una fonte attendibile. La registrazione identifica il file e non autorizza l’esecuzione.",
     "version": "Versione (facoltativa)",
     "recordHash": "Registra questo hash",
-    "reviewIdentity": "Verifica identità del file"
+    "reviewIdentity": "Verifica identità del file",
+    "importArchive": "Importa ZIP",
+    "importArchiveHelp": "I file verranno estratti in Tools/Imported. Verifica le impronte dei singoli file prima di registrarne l’identità.",
+    "confirmImport": "Estrai i file",
+    "previewDocument": "Leggi testo locale",
+    "closeDocument": "Chiudi anteprima"
   }
 }

@@ -52,3 +52,29 @@ it("requires a review click before recording executable identity", async () => {
     path: "Smartmontools/smartctl.exe", sha256, version: "",
   }));
 });
+
+it("imports an archive only after confirmation and previews documentation as text", async () => {
+  const sha256 = "b".repeat(64);
+  invoke.mockImplementation(async (command: string) => {
+    if (command === "portable_info") return { cases: [], reports: "D:/Intervention/Reports" };
+    if (command === "portable_catalog") return {
+      tools: [
+        { path: "tool.zip", name: "tool.zip", adapter: null, version: null, sha256, status: "archive_only" },
+        { path: "README.md", name: "README.md", adapter: null, version: null, sha256: null, status: "documentation" },
+      ],
+      adapters: [],
+    };
+    if (command === "portable_preview_document") return "<script>Synthetic documentation</script>";
+    return undefined;
+  });
+  const { container } = render(<PortableTools onClose={() => {}} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Import ZIP" }));
+  expect(invoke).not.toHaveBeenCalledWith("portable_import_archive", expect.anything());
+  fireEvent.click(screen.getByRole("button", { name: "Extract files" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("portable_import_archive", { path: "tool.zip", sha256 }));
+  const preview = await screen.findByRole("button", { name: "Read local text" });
+  await waitFor(() => expect(preview).toHaveProperty("disabled", false));
+  fireEvent.click(preview);
+  await screen.findByText("<script>Synthetic documentation</script>");
+  expect(container.querySelector("script")).toBeNull();
+});

@@ -502,3 +502,11 @@ export function portableDeleteCase(id: string): Promise<void> {
 export function portableApproveIdentity(path: string, sha256: string, version: string): Promise<void> {
   return invoke("portable_approve_identity", { path, sha256, version });
 }
+
+export function portableImportArchive(path: string, sha256: string): Promise<void> {
+  return invoke("portable_import_archive", { path, sha256 });
+}
+
+export function portablePreviewDocument(path: string): Promise<string> {
+  return invoke("portable_preview_document", { path });
+}

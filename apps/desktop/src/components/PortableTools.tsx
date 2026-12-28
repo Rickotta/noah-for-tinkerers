@@ -10,6 +10,8 @@ export function PortableTools({ onClose }: { onClose: () => void }) {
   const [error, setError] = useState(false);
   const [review, setReview] = useState<string | null>(null);
   const [version, setVersion] = useState("");
+  const [document, setDocument] = useState<{ path: string; text: string } | null>(null);
+  const [importing, setImporting] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
 
   async function refresh() {
@@ -49,6 +51,31 @@ export function PortableTools({ onClose }: { onClose: () => void }) {
     } catch {
       setBusy(false);
       setError(true);
+    }
+  }
+
+  async function importArchive(path: string, sha256: string) {
+    setBusy(true);
+    setError(false);
+    try {
+      await commands.portableImportArchive(path, sha256);
+      setImporting(null);
+      await refresh();
+    } catch {
+      setBusy(false);
+      setError(true);
+    }
+  }
+
+  async function previewDocument(path: string) {
+    setBusy(true);
+    setError(false);
+    try {
+      setDocument({ path, text: await commands.portablePreviewDocument(path) });
+    } catch {
+      setError(true);
+    } finally {
+      setBusy(false);
     }
   }
 
@@ -103,6 +130,27 @@ export function PortableTools({ onClose }: { onClose: () => void }) {
                   </div>
                 ) : <button className={button + " mt-2"} disabled={busy}
                   onClick={() => { setReview(tool.path); setVersion(""); }}>{t("portable.reviewIdentity")}</button>
+              )}
+              {tool.status === "archive_only" && tool.sha256 && (importing === tool.path ? (
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <p className="w-full text-micro text-text-muted">{t("portable.importArchiveHelp")}</p>
+                  <button className={button} disabled={busy}
+                    onClick={() => tool.sha256 && void importArchive(tool.path, tool.sha256)}>{t("portable.confirmImport")}</button>
+                  <button className={button} onClick={() => setImporting(null)}>{t("sidebar.cancel")}</button>
+                </div>
+              ) : (
+                <button className={button + " mt-2"} disabled={busy}
+                  onClick={() => setImporting(tool.path)}>{t("portable.importArchive")}</button>
+              ))}
+              {tool.status === "documentation" && /[.](md|txt)$/i.test(tool.path) && (
+                <button className={button + " mt-2"} disabled={busy}
+                  onClick={() => void previewDocument(tool.path)}>{t("portable.previewDocument")}</button>
+              )}
+              {document?.path === tool.path && (
+                <div className="mt-2">
+                  <pre className="max-h-72 overflow-auto whitespace-pre-wrap break-words rounded-input bg-bg-input p-3 text-caption">{document.text}</pre>
+                  <button className={button + " mt-2"} onClick={() => setDocument(null)}>{t("portable.closeDocument")}</button>
+                </div>
               )}
             </li>
           ))}
