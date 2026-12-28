@@ -299,6 +299,7 @@
     "scanFooter": "Scan results are used by Noah to give faster, more accurate advice when you ask about disk space, performance, or system health. Data stays on your device."
   },
   "approval": {
+    "externalDiagnosticReason": "Run CPU-Z in isolation to read the core and thread counts?",
     "title": "Can Noah do this?",
     "defaultReason": "Noah needs your OK to continue.",
     "deny": "No thanks",

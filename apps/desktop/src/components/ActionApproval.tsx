@@ -9,6 +9,7 @@ import { useLocale } from "../i18n";
 export function ActionApproval() {
   const { t } = useLocale();
   const pendingApproval = useSessionStore((s) => s.pendingApproval);
+  const needsManualApproval = pendingApproval?.tool_name === "external_tool_run";
   const setPendingApproval = useSessionStore((s) => s.setPendingApproval);
   const autoConfirm = useSessionStore((s) => s.autoConfirm);
   const setAutoConfirm = useSessionStore((s) => s.setAutoConfirm);
@@ -89,10 +90,10 @@ export function ActionApproval() {
 
   // Auto-approve when "don't ask again" is active.
   useEffect(() => {
-    if (pendingApproval && autoConfirm) {
+    if (pendingApproval && autoConfirm && !needsManualApproval) {
       handleApprove();
     }
-  }, [pendingApproval, autoConfirm, handleApprove]);
+  }, [pendingApproval, autoConfirm, needsManualApproval, handleApprove]);
 
   // Handle Escape key to deny
   useEffect(() => {
@@ -105,9 +106,11 @@ export function ActionApproval() {
   }, [pendingApproval, handleDeny]);
 
   // Don't show modal when auto-approving
-  if (!pendingApproval || autoConfirm) return null;
+  if (!pendingApproval || (autoConfirm && !needsManualApproval)) return null;
 
-  const reason = pendingApproval.reason || t("approval.defaultReason");
+  const reason = needsManualApproval
+    ? t("approval.externalDiagnosticReason")
+    : pendingApproval.reason || t("approval.defaultReason");
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-bg-overlay backdrop-blur-sm animate-fade-in">
@@ -159,7 +162,7 @@ export function ActionApproval() {
           >
             {t("approval.approve")}
           </button>
-          <button
+          {!needsManualApproval && <button
             onClick={() => handleApprove(true)}
             className="px-4 py-2 rounded-lg text-sm transition-colors cursor-pointer"
             style={{
@@ -169,7 +172,7 @@ export function ActionApproval() {
             }}
           >
             {t("approval.approveAll")}
-          </button>
+          </button>}
         </div>
       </div>
     </div>

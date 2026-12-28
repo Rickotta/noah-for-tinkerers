@@ -162,6 +162,7 @@
     "scanFooter": "扫描结果帮助 Noah 在你询问磁盘空间、性能或系统健康状况时提供更快、更准确的建议。数据保留在你的设备上。"
   },
   "approval": {
+    "externalDiagnosticReason": "是否在隔离环境中运行 CPU-Z 以获取核心数和线程数？",
     "title": "Noah 可以执行这个操作吗？",
     "defaultReason": "Noah 需要你的确认才能继续。",
     "deny": "不用了",

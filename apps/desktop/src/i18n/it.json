@@ -289,6 +289,7 @@
     "scanFooter": "Noah usa i risultati per darti risposte più rapide e precise su spazio, prestazioni e stato del sistema. I dati restano sul dispositivo."
   },
   "approval": {
+    "externalDiagnosticReason": "Eseguire CPU-Z in isolamento per rilevare il numero di core e thread?",
     "title": "Autorizzi Noah a procedere?",
     "defaultReason": "Noah ha bisogno della tua approvazione per continuare.",
     "deny": "No, grazie",
