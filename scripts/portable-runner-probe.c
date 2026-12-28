@@ -14,8 +14,8 @@ static BOOL can_open(const wchar_t *path, DWORD access) {
 static BOOL child_blocked(void) {
     wchar_t image[MAX_PATH];
     wchar_t command[] = L"cpuz_x64.exe -wait";
-    STARTUPINFOW startup = { 0 };
-    PROCESS_INFORMATION process = { 0 };
+    static STARTUPINFOW startup;
+    static PROCESS_INFORMATION process;
     DWORD length = GetModuleFileNameW(NULL, image, MAX_PATH);
     if (!length || length >= MAX_PATH) return FALSE;
     startup.cb = sizeof(startup);
@@ -42,7 +42,7 @@ static BOOL network_blocked(unsigned short port) {
     if (!start || !open_socket || !connect_socket || !close_socket || !last_error || start(MAKEWORD(2, 2), &wsa)) return FALSE;
     SOCKET s = open_socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
     if (s == INVALID_SOCKET) return last_error() == WSAEACCES;
-    struct sockaddr_in target = { 0 };
+    static struct sockaddr_in target;
     target.sin_family = AF_INET;
     target.sin_port = (unsigned short)((port >> 8) | (port << 8));
     target.sin_addr.s_addr = 0x0100007f;
