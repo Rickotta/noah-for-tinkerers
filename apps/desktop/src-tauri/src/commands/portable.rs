@@ -112,3 +112,42 @@ pub async fn portable_approve_identity(
     .await
     .map_err(|error| error.to_string())?
 }
+
+#[tauri::command]
+pub async fn portable_import_archive(
+    state: State<'_, AppState>,
+    path: String,
+    sha256: String,
+) -> Result<(), String> {
+    let catalog = state
+        .portable_catalog
+        .as_ref()
+        .cloned()
+        .ok_or("Portable mode is required")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        catalog
+            .import_archive(&path, &sha256)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+pub async fn portable_preview_document(
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<String, String> {
+    let catalog = state
+        .portable_catalog
+        .as_ref()
+        .cloned()
+        .ok_or("Portable mode is required")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        catalog
+            .preview_document(&path)
+            .map_err(|error| error.to_string())
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}

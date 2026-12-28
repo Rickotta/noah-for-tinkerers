@@ -108,6 +108,7 @@ struct CachedDigest {
 pub struct Catalog {
     root: PathBuf,
     cache: Mutex<HashMap<PathBuf, CachedDigest>>,
+    names: Mutex<HashSet<String>>,
 }
 
 impl Catalog {
@@ -115,6 +116,7 @@ impl Catalog {
         Self {
             root: portable.root().to_owned(),
             cache: Mutex::new(HashMap::new()),
+            names: Mutex::new(HashSet::new()),
         }
     }
 
@@ -122,16 +124,91 @@ impl Catalog {
         &ADAPTERS
     }
 
+    pub fn discover_names(&self) -> Result<()> {
+        let directory = self.root.join("Tools");
+        let _paths = lock_directories(&directory)?;
+        let mut files = Vec::new();
+        collect(&directory, 0, &mut files, &mut 0)?;
+        self.remember_names(&files)
+    }
+
+    fn remember_names(&self, files: &[PathBuf]) -> Result<()> {
+        let mut names = self
+            .names
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Catalog is unavailable"))?;
+        names.clear();
+        for path in files.iter().filter(|p| {
+            p.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("exe"))
+        }) {
+            if let Some(name) = path.file_name().and_then(|name| name.to_str()) {
+                names.insert(name.to_lowercase());
+                if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                    names.insert(stem.to_lowercase());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn detected(&self, name: &str) -> bool {
+        self.names
+            .lock()
+            .is_ok_and(|names| names.contains(&name.to_lowercase()))
+    }
+
+    pub fn import_archive(&self, relative: &str, expected: &str) -> Result<()> {
+        let source_root = self.root.join("Tools");
+        ensure!(
+            archive_path(relative) && relative.to_ascii_lowercase().ends_with(".zip"),
+            "Invalid ZIP path"
+        );
+        ensure!(
+            expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()),
+            "Invalid SHA-256"
+        );
+        let _paths = lock_directories(&source_root)?;
+        let mut file = open_plain(&source_root.join(relative))?;
+        let size = file.metadata()?.len();
+        ensure!(size <= 64 * 1024 * 1024, "Archive exceeds its size limit");
+        let mut digest = Sha256::new();
+        ensure!(
+            std::io::copy(&mut (&mut file).take(size + 1), &mut digest)? == size,
+            "Archive changed"
+        );
+        ensure!(
+            format!("{:x}", digest.finalize()).eq_ignore_ascii_case(expected),
+            "Archive changed before import"
+        );
+        // Validate and extract from the same handle. The Windows share mode
+        // does not permit writes while this operation is in progress.
+        let mut archive = safe_zip(file)?;
+        let destination_root = source_root.join("Imported");
+        crate::portable::ensure_dir(&destination_root)?;
+        let _destination_paths = lock_directories(&destination_root)?;
+        let id = uuid::Uuid::new_v4().simple().to_string();
+        let pending = destination_root.join(format!(".pending-{id}"));
+        let target = destination_root.join(format!("pack-{id}"));
+        fs::create_dir(&pending)?;
+        let result = (|| {
+            extract_verified(&mut archive, &pending)?;
+            fs::rename(&pending, target)?;
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = fs::remove_dir_all(&pending);
+        }
+        result
+    }
+
     pub fn refresh(&self) -> Result<Vec<Item>> {
         let directory = self.root.join("Tools");
-        let metadata = fs::symlink_metadata(&directory)?;
-        ensure!(
-            metadata.is_dir() && !is_reparse(&metadata),
-            "Tools directory is unavailable"
-        );
+        let _paths = lock_directories(&directory)?;
         let mut files = Vec::new();
         collect(&directory, 0, &mut files, &mut 0)?;
         files.sort();
+        self.remember_names(&files)?;
         let mut cache = self
             .cache
             .lock()
@@ -242,6 +319,23 @@ impl Catalog {
         Ok(catalog)
     }
 
+    pub fn preview_document(&self, relative: &str) -> Result<String> {
+        ensure!(archive_path(relative), "Invalid documentation path");
+        let path = self.root.join("Tools").join(relative);
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
+        ensure!(
+            ["txt", "md"]
+                .iter()
+                .any(|kind| extension.eq_ignore_ascii_case(kind)),
+            "Only local text documentation can be previewed"
+        );
+        let bytes = read_bounded(&path, 32 * 1024)?;
+        Ok(String::from_utf8(bytes)?)
+    }
+
     pub fn approve_identity(&self, relative: &str, expected: &str, version: &str) -> Result<()> {
         use std::io::Write;
         ensure!(
@@ -278,6 +372,7 @@ impl Catalog {
         let path_hash = format!("{:x}", Sha256::digest(relative.as_bytes()));
         let config = self.root.join("Config");
         crate::portable::ensure_dir(&config)?;
+        let _paths = lock_directories(&config)?;
         let destination = config.join(format!("{path_hash}.tool.json"));
         if destination.symlink_metadata().is_ok() {
             plain_file(&destination)?;
@@ -367,7 +462,10 @@ fn collect(root: &Path, depth: usize, files: &mut Vec<PathBuf>, visited: &mut us
         if is_reparse(&metadata) {
             continue;
         }
-        if metadata.is_dir() && depth < 2 {
+        if metadata.is_dir()
+            && depth < 4
+            && !entry.file_name().to_string_lossy().starts_with(".pending-")
+        {
             collect(&path, depth + 1, files, visited)?;
         } else if metadata.is_file()
             && path
@@ -389,15 +487,66 @@ fn collect(root: &Path, depth: usize, files: &mut Vec<PathBuf>, visited: &mut us
     Ok(())
 }
 
+// Reserve every directory component while opening the leaf on Windows. The
+// path and the opened object are validated before any file bytes are read.
+fn lock_directories(directory: &Path) -> Result<Vec<File>> {
+    #[cfg(windows)]
+    let mut handles = Vec::new();
+    #[cfg(not(windows))]
+    let handles = Vec::new();
+    let mut ancestors: Vec<_> = directory
+        .ancestors()
+        .filter(|p| !p.as_os_str().is_empty())
+        .collect();
+    ancestors.reverse();
+    for ancestor in ancestors {
+        #[cfg(windows)]
+        if ancestor.parent().is_none() {
+            // A bare drive prefix is not a directory handle.
+            continue;
+        }
+        let metadata = fs::symlink_metadata(ancestor)?;
+        ensure!(
+            metadata.is_dir() && !is_reparse(&metadata),
+            "Unsafe directory path"
+        );
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            use windows_sys::Win32::Storage::FileSystem::{
+                FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT, FILE_READ_ATTRIBUTES,
+                FILE_SHARE_READ, FILE_SHARE_WRITE,
+            };
+            let handle = fs::OpenOptions::new()
+                .access_mode(FILE_READ_ATTRIBUTES)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                .open(ancestor)?;
+            let info = handle.metadata()?;
+            ensure!(
+                info.is_dir() && !is_reparse(&info),
+                "Unsafe directory handle"
+            );
+            handles.push(handle);
+        }
+    }
+    Ok(handles)
+}
+
 fn open_plain(path: &Path) -> Result<File> {
+    let _paths = lock_directories(path.parent().context("Missing parent directory")?)?;
     plain_file(path)?;
     let mut options = fs::OpenOptions::new();
     options.read(true);
     #[cfg(windows)]
     {
         use std::os::windows::fs::OpenOptionsExt;
-        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
-        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+        use windows_sys::Win32::Storage::FileSystem::{
+            FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ,
+        };
+        options
+            .share_mode(FILE_SHARE_READ)
+            .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
     }
     let file = options.open(path)?;
     let metadata = file.metadata()?;
@@ -418,6 +567,11 @@ fn open_plain(path: &Path) -> Result<File> {
             "Hard-linked files are not allowed"
         );
     }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        ensure!(metadata.nlink() == 1, "Hard-linked files are not allowed");
+    }
     Ok(file)
 }
 
@@ -430,7 +584,7 @@ fn inspect(path: &Path, length: u64, archive: bool) -> Result<(String, bool)> {
     let archive_ok = if archive {
         use std::io::Seek;
         file.rewind()?;
-        validate_zip(file).is_ok()
+        safe_zip(file).is_ok()
     } else {
         true
     };
@@ -448,7 +602,17 @@ fn archive_path(name: &str) -> bool {
                 .split('.')
                 .next()
                 .unwrap_or_default()
+                .trim_end_matches(' ')
                 .to_ascii_uppercase();
+            let device_port = stem
+                .strip_prefix("COM")
+                .or_else(|| stem.strip_prefix("LPT"))
+                .is_some_and(|suffix| {
+                    matches!(
+                        suffix,
+                        "0" | "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+                    )
+                });
             !part.is_empty()
                 && part != "."
                 && part != ".."
@@ -456,14 +620,15 @@ fn archive_path(name: &str) -> bool {
                 && !part
                     .chars()
                     .any(|c| c.is_control() || "<>\"|?*".contains(c))
-                && !matches!(stem.as_str(), "CON" | "NUL" | "PRN" | "AUX")
-                && !(stem.len() == 4
-                    && (stem.starts_with("COM") || stem.starts_with("LPT"))
-                    && stem.as_bytes()[3].is_ascii_digit())
+                && !matches!(
+                    stem.as_str(),
+                    "CON" | "NUL" | "PRN" | "AUX" | "CONIN$" | "CONOUT$" | "CLOCK$"
+                )
+                && !device_port
         })
 }
 
-fn validate_zip(mut file: File) -> Result<()> {
+fn safe_zip(mut file: File) -> Result<zip::ZipArchive<BufReader<File>>> {
     // Limit central-directory metadata work before the ZIP library allocates
     // individual entries. ZIP64 and split archives are outside this catalog.
     use std::io::{Seek, SeekFrom};
@@ -492,7 +657,7 @@ fn validate_zip(mut file: File) -> Result<()> {
             && central_size <= 2 * 1024 * 1024,
         "Unsupported ZIP layout"
     );
-    // Metadata-only inventory: nothing is decompressed or extracted.
+    // Validate all entries before permitting any output writes.
     let mut archive = zip::ZipArchive::new(BufReader::new(file))?;
     ensure!(archive.len() <= 512, "Too many archive entries");
     let mut names = HashSet::new();
@@ -526,6 +691,69 @@ fn validate_zip(mut file: File) -> Result<()> {
             total <= 512 * 1024 * 1024 && file.size() <= 200 * file.compressed_size().max(1),
             "Archive expansion limit exceeded"
         );
+    }
+    Ok(archive)
+}
+
+fn extract_verified(
+    archive: &mut zip::ZipArchive<BufReader<File>>,
+    destination: &Path,
+) -> Result<()> {
+    for index in 0..archive.len() {
+        let mut entry = archive.by_index(index)?;
+        let name = std::str::from_utf8(entry.name_raw())?;
+        let path = destination.join(name);
+        let directory = if entry.is_dir() {
+            path.as_path()
+        } else {
+            path.parent().context("Missing archive parent")?
+        };
+        let mut current = destination.to_owned();
+        for part in directory.strip_prefix(destination)?.components() {
+            current.push(part);
+            crate::portable::ensure_dir(&current)?;
+        }
+        let _paths = lock_directories(directory)?;
+        if entry.is_dir() {
+            continue;
+        }
+        let extension = path
+            .extension()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        ensure!(
+            matches!(
+                extension.as_str(),
+                "exe"
+                    | "dll"
+                    | "txt"
+                    | "md"
+                    | "ini"
+                    | "cfg"
+                    | "json"
+                    | "xml"
+                    | "pdf"
+                    | "dat"
+                    | "manifest"
+                    | "license"
+            ) || name.rsplit('/').next().is_some_and(|leaf| [
+                "LICENSE", "COPYING", "NOTICE", "README"
+            ]
+            .iter()
+            .any(|label| leaf.eq_ignore_ascii_case(label))),
+            "Unsupported file in the import"
+        );
+        let mut output = fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(path)?;
+        let size = entry.size();
+        ensure!(
+            std::io::copy(&mut (&mut entry).take(size + 1), &mut output)? == size,
+            "Archive entry exceeded its declared size"
+        );
+        output.sync_all()?;
     }
     Ok(())
 }
@@ -631,10 +859,15 @@ fn report_metrics(adapter: &Adapter, bytes: &[u8]) -> Result<Value> {
     Ok(json!(values))
 }
 
-pub fn register(router: &mut crate::agent::tool_router::ToolRouter, portable: &Portable) {
+pub fn register(
+    router: &mut crate::agent::tool_router::ToolRouter,
+    portable: &Portable,
+    catalog: std::sync::Arc<Catalog>,
+) {
     router.register(Box::new(PortableHealth));
     router.register(Box::new(ExternalReports {
         directory: portable.directory().join("Reports"),
+        catalog,
     }));
 }
 
@@ -645,7 +878,7 @@ impl Tool for PortableHealth {
         "portable_health"
     }
     fn description(&self) -> &str {
-        "Read CPU count, memory pressure and system disk free space. No files or processes are inspected."
+        "Read CPU and process counts, memory pressure and system volume free space. Returns only numeric metrics."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{},"additionalProperties":false})
@@ -700,7 +933,44 @@ fn native_health() -> Result<Value> {
             result["system_volume_free_mib"] = json!(free / (1024 * 1024));
         }
     }
+    if let Some(count) = process_count() {
+        result["process_count"] = json!(count);
+    }
     Ok(result)
+}
+
+#[cfg(windows)]
+fn process_count() -> Option<u32> {
+    use windows_sys::Win32::{
+        Foundation::{CloseHandle, INVALID_HANDLE_VALUE},
+        System::Diagnostics::ToolHelp::{
+            CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+            TH32CS_SNAPPROCESS,
+        },
+    };
+    // Report only a count. Never copy or serialize the executable field.
+    let snapshot = unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) };
+    if snapshot == INVALID_HANDLE_VALUE {
+        return None;
+    }
+    let mut entry = PROCESSENTRY32W {
+        dwSize: std::mem::size_of::<PROCESSENTRY32W>() as u32,
+        ..Default::default()
+    };
+    let count = unsafe {
+        let count = if Process32FirstW(snapshot, &mut entry) != 0 {
+            let mut count = 1u32;
+            while Process32NextW(snapshot, &mut entry) != 0 {
+                count += 1;
+            }
+            Some(count)
+        } else {
+            None
+        };
+        CloseHandle(snapshot);
+        count
+    };
+    count
 }
 
 #[cfg(not(windows))]
@@ -710,6 +980,7 @@ fn native_health() -> Result<Value> {
 
 struct ExternalReports {
     directory: PathBuf,
+    catalog: std::sync::Arc<Catalog>,
 }
 #[async_trait]
 impl Tool for ExternalReports {
@@ -717,7 +988,7 @@ impl Tool for ExternalReports {
         "external_tool_results"
     }
     fn description(&self) -> &str {
-        "Look up a known diagnostic program by name. Read only normalised numeric metrics from a report staged by the operator. Programs are never launched."
+        "Look up a local diagnostic program by name and read permitted metrics from a staged report. Programs are never launched."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"name":{"type":"string","maxLength":80}},"required":["name"],"additionalProperties":false})
@@ -739,7 +1010,12 @@ impl Tool for ExternalReports {
                 || name.eq_ignore_ascii_case(adapter.name)
                 || name.eq_ignore_ascii_case(adapter.executable)
         }) else {
-            let status = json!({"status":"unsupported_program","automatic_execution":false});
+            let status = if self.catalog.detected(name) {
+                "detected_manual_only"
+            } else {
+                "unsupported_program"
+            };
+            let status = json!({"status":status,"automatic_execution":false});
             return Ok(ToolResult::read_only(status.to_string(), status));
         };
         let report = self.directory.join(adapter.report);
@@ -749,10 +1025,13 @@ impl Tool for ExternalReports {
             .and_then(|_| read_bounded(&report, MAX_REPORT).ok())
             .and_then(|bytes| report_metrics(adapter, &bytes).ok());
         // Never echo the user's query, any report text, paths or parse errors.
+        let detected = self.catalog.detected(adapter.executable)
+            || (adapter.id == "sysinternals" && self.catalog.detected("psinfo.exe"))
+            || (adapter.id == "cpu-z" && self.catalog.detected("cpuz.exe"));
         let status = if let Some(metrics) = metrics {
-            json!({"tool":adapter.id,"status":"manual_report","metrics":metrics})
+            json!({"tool":adapter.id,"status":"manual_report","detected":detected,"metrics":metrics})
         } else {
-            json!({"tool":adapter.id,"status":"report_unavailable","expected_file":adapter.report,"automatic_execution":false})
+            json!({"tool":adapter.id,"status":"report_unavailable","detected":detected,"expected_file":adapter.report,"automatic_execution":false})
         };
         Ok(ToolResult::read_only(status.to_string(), status))
     }
@@ -823,6 +1102,172 @@ mod tests {
         );
     }
 
+    fn test_case() -> (tempfile::TempDir, Portable, std::sync::Arc<Catalog>) {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join(crate::portable::MARKER),
+            "noah-portable-v1",
+        )
+        .unwrap();
+        let portable = Portable::open(root.path(), None, false).unwrap();
+        let catalog = std::sync::Arc::new(Catalog::new(&portable));
+        (root, portable, catalog)
+    }
+
+    #[test]
+    fn portable_router_never_registers_host_execution_or_customer_file_tools() {
+        let (_, case, catalog) = test_case();
+        let mut router = crate::agent::tool_router::ToolRouter::new();
+        register(&mut router, &case, catalog);
+        assert!(router.find_tool("portable_health").is_some());
+        assert!(router.find_tool("external_tool_results").is_some());
+        for name in [
+            "shell_run",
+            "win_read_file",
+            "win_read_log",
+            "write_secret",
+            "web_fetch",
+            "external_tool_run",
+        ] {
+            assert!(router.find_tool(name).is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn lookup_and_report_never_expose_names_or_linked_documents() {
+        let (root, case, catalog) = test_case();
+        let private = root.path().join("Customer synthetic personal document.txt");
+        let fixture = br#"{"temperature":{"current":39},"path":"SYNTHETIC_PROTECTED"}"#;
+        fs::write(&private, fixture).unwrap();
+        fs::write(
+            root.path().join("Tools/Unknown synthetic.exe"),
+            b"untrusted",
+        )
+        .unwrap();
+        catalog.discover_names().unwrap();
+        let reports = case.directory().join("Reports");
+        fs::hard_link(&private, reports.join("smartmontools.json")).unwrap();
+        let tool = ExternalReports {
+            directory: reports.clone(),
+            catalog: catalog.clone(),
+        };
+        let report = tool
+            .execute(&json!({"name":"Smartmontools"}))
+            .await
+            .unwrap();
+        assert_eq!(report.data["status"], "report_unavailable");
+        assert!(!report.output.contains("SYNTHETIC_PROTECTED"));
+        let unknown = tool
+            .execute(&json!({"name":"Unknown synthetic"}))
+            .await
+            .unwrap();
+        assert_eq!(unknown.data["status"], "detected_manual_only");
+        assert!(!unknown.output.contains("Unknown synthetic"));
+        assert!(tool
+            .execute(&json!({"name":"Smartmontools","path":private}))
+            .await
+            .is_err());
+        assert_eq!(fs::read(&private).unwrap(), fixture);
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn windows_rejects_junction_and_alternate_stream_and_runs_only_native_metrics() {
+        let (root, case, catalog) = test_case();
+        // These are actual NTFS operations in the Windows runner, using
+        // synthetic files and a disposable junction. Never touch user folders.
+        let protected = tempfile::tempdir().unwrap();
+        let private = protected.path().join("smartmontools.json");
+        let fixture = br#"{"temperature":{"current":42},"secret":"SYNTHETIC_PRIVATE"}"#;
+        fs::write(&private, fixture).unwrap();
+        let reports = case.directory().join("Reports");
+        fs::remove_dir(&reports).unwrap();
+        let status = std::process::Command::new(
+            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
+        )
+        .args(["/d", "/c", "mklink", "/J"])
+        .arg(&reports)
+        .arg(protected.path())
+        .status()
+        .unwrap();
+        assert!(
+            status.success(),
+            "The Windows fixture must create a junction"
+        );
+        let tool = ExternalReports {
+            directory: reports.clone(),
+            catalog: catalog.clone(),
+        };
+        assert_eq!(
+            tool.execute(&json!({"name":"smartmontools"}))
+                .await
+                .unwrap()
+                .data["status"],
+            "report_unavailable"
+        );
+        assert!(open_plain(&reports.join("smartmontools.json")).is_err());
+        let ordinary = root.path().join("Tools/readme.txt");
+        fs::write(&ordinary, b"public synthetic documentation").unwrap();
+        let stream = root.path().join("Tools/readme.txt:private");
+        fs::write(&stream, b"SYNTHETIC_PROTECTED_STREAM").unwrap();
+        assert_eq!(
+            catalog.preview_document("readme.txt").unwrap(),
+            "public synthetic documentation"
+        );
+        assert!(catalog.preview_document("readme.txt:private").is_err());
+        assert_eq!(fs::read(stream).unwrap(), b"SYNTHETIC_PROTECTED_STREAM");
+        assert!(!archive_path("tools/CONIN$.txt"));
+        assert!(!archive_path("tools/COM¹.txt"));
+        let metric = PortableHealth.execute(&json!({})).await.unwrap();
+        assert!(metric.data["process_count"].as_u64().unwrap() > 0);
+        assert!(PortableHealth
+            .execute(&json!({"path":private}))
+            .await
+            .is_err());
+        assert_eq!(fs::read(&private).unwrap(), fixture);
+        fs::remove_dir(reports).unwrap();
+        assert_eq!(fs::read(&private).unwrap(), fixture);
+        assert!(root.path().join("Tools").exists());
+    }
+
+    #[test]
+    fn agreed_deflated_zip_extracts_only_into_an_unapproved_catalog_folder() {
+        let (root, _, catalog) = test_case();
+        let tools = root.path().join("Tools");
+        let file = File::create(tools.join("tool.zip")).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        let options = zip::write::SimpleFileOptions::default()
+            .compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file("vendor/smartctl.exe", options).unwrap();
+        writer.write_all(b"synthetic executable").unwrap();
+        writer.start_file("vendor/README.md", options).unwrap();
+        writer
+            .write_all(b"<script>Never render this as active markup.</script>")
+            .unwrap();
+        writer.finish().unwrap();
+        let first = catalog.refresh().unwrap();
+        let digest = first[0].sha256.as_deref().unwrap();
+        assert_eq!(first[0].status, "archive_only");
+        assert!(catalog.import_archive("tool.zip", &"0".repeat(64)).is_err());
+        assert!(!tools.join("Imported").exists());
+        catalog.import_archive("tool.zip", digest).unwrap();
+        let catalog_items = catalog.refresh().unwrap();
+        let program = catalog_items
+            .iter()
+            .find(|item| item.path.ends_with("/smartctl.exe"))
+            .unwrap();
+        assert_eq!(program.status, "recognised");
+        let doc = catalog_items
+            .iter()
+            .find(|item| item.path.ends_with("/README.md"))
+            .unwrap();
+        assert!(catalog
+            .preview_document(&doc.path)
+            .unwrap()
+            .contains("<script>"));
+        assert!(catalog.preview_document("../protected.md").is_err());
+    }
+
     #[test]
     fn archive_limits_reject_escape_and_active_content_without_extracting() {
         for name in [
@@ -843,6 +1288,6 @@ mod tests {
             .unwrap();
         writer.write_all(b"sample").unwrap();
         let file = writer.finish().unwrap();
-        assert!(validate_zip(file).is_err());
+        assert!(safe_zip(file).is_err());
     }
 }

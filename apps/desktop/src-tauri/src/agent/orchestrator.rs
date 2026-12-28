@@ -1069,8 +1069,29 @@ impl Orchestrator {
             );
         }
 
-        // Execute the tool.
-        let tool_result = tool.execute(tool_input).await?;
+        // Keep portable audit entries in the existing journal. Arguments,
+        // report contents, and untrusted error strings are excluded.
+        let result = tool.execute(tool_input).await;
+        if self.portable && matches!(tool_name, "portable_health" | "external_tool_results") {
+            let status = match &result {
+                Ok(result) => match result.data["status"].as_str() {
+                    Some("manual_report") => "manual_report",
+                    Some("report_unavailable") => "report_unavailable",
+                    Some("detected_manual_only") => "detected_manual_only",
+                    Some("unsupported_program") => "unsupported_program",
+                    _ => "completed",
+                },
+                Err(_) => "rejected",
+            };
+            let conn = db.lock().await;
+            journal::save_llm_trace(
+                &conn,
+                session_id,
+                &json!({"local_operation":tool_name}).to_string(),
+                &json!({"status":status}).to_string(),
+            ).context("Could not save the portable operation audit")?;
+        }
+        let tool_result = result?;
 
         // Record successful read-class inspections (ls/du/find/stat/...) so a
         // later delete inside a protected tree can clear the gate above. Failed

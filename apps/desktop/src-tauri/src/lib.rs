@@ -385,9 +385,17 @@ pub fn run() {
             let knowledge_dir = knowledge::init_knowledge_dir(&app_dir)
                 .expect("Failed to create knowledge directory");
 
+            let portable_catalog = portable.as_ref().map(|portable| {
+                let catalog = Arc::new(portable_tools::Catalog::new(portable));
+                let startup_catalog = Arc::clone(&catalog);
+                tauri::async_runtime::spawn_blocking(move || {
+                    let _ = startup_catalog.discover_names();
+                });
+                catalog
+            });
             let mut router = ToolRouter::new();
-            if let Some(portable) = &portable {
-                portable_tools::register(&mut router, portable);
+            if let Some((portable, catalog)) = portable.as_ref().zip(portable_catalog.as_ref()) {
+                portable_tools::register(&mut router, portable, Arc::clone(catalog));
             } else {
                 let conn = db_arc.blocking_lock();
                 journal::run_file_migrations(&conn, &knowledge_dir)?;
@@ -464,7 +472,7 @@ pub fn run() {
 
             // Manage shared state.
             app.manage(AppState {
-                portable_catalog: portable.as_ref().map(|portable| Arc::new(portable_tools::Catalog::new(portable))),
+                portable_catalog,
                 portable,
                 provider_keys: provider_keys.clone(),
                 model_catalog,
@@ -513,6 +521,8 @@ pub fn run() {
             commands::portable::portable_open_case,
             commands::portable::portable_catalog,
             commands::portable::portable_approve_identity,
+            commands::portable::portable_import_archive,
+            commands::portable::portable_preview_document,
             commands::session::create_session,
             commands::session::get_session,
             commands::session::end_session,
