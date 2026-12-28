@@ -277,11 +277,6 @@ impl Orchestrator {
         self.cancelled.clone()
     }
 
-    #[cfg(windows)]
-    pub(crate) fn share_cancelled_flag(&mut self, cancelled: Arc<AtomicBool>) {
-        self.cancelled = cancelled;
-    }
-
     pub(crate) async fn restore_session_if_needed(&mut self, session_id: &str) -> Result<()> {
         if self.sessions.contains_key(session_id) {
             return Ok(());
@@ -1096,15 +1091,15 @@ impl Orchestrator {
         // Keep portable audit entries in the existing journal. Arguments,
         // report contents, and untrusted error strings are excluded.
         let execution_input = prepared.as_ref().map_or(tool_input, |plan| &plan.parameters);
-        let result = tool.execute(execution_input).await;
-        if matches!(tool_name, "external_tool_run" | "external_tool_import" | "external_tool_propose_profile")
+        let result = tool.execute_in_session(execution_input, session_id).await;
+        if matches!(tool_name, "external_tool_run" | "external_tool_import" | "external_tool_propose_profile" | "external_tool_activate_profile" | "external_tool_job")
             || (self.portable && matches!(tool_name, "portable_health" | "external_tool_results")) {
             let status = match &result {
                 Ok(result) => result.data["status"].as_str().filter(|status| matches!(*status,
                     "manual_report" | "report_unavailable" | "detected_manual_only" | "unsupported_program"
                     | "elevation_required" | "elevation_failed" | "elevation_denied" | "standard_token_required"
                     | "cancelled" | "timed_out" | "launch_failed" | "execution_error" | "identity_invalid" | "exited" | "nonzero_exit"
-                    | "not_attempted" | "imported" | "draft_saved")).unwrap_or("recorded"),
+                    | "not_attempted" | "imported" | "draft_saved" | "profile_activated" | "queued" | "in_progress" | "cancellation_requested" | "busy")).unwrap_or("recorded"),
                 Err(_) => "rejected",
             };
             let conn = db.lock().await;

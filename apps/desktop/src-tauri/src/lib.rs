@@ -44,6 +44,8 @@ pub struct AppState {
     pub knowledge_dir: PathBuf,
     /// Cancellation flag — can be set without holding the orchestrator lock.
     pub cancelled: Arc<AtomicBool>,
+    #[cfg(windows)]
+    pub(crate) diagnostic_jobs: Arc<portable_tools::jobs::Jobs>,
     /// Scanner trigger handle — set a scan_type string to request an on-demand scan.
     pub scanner_trigger: Arc<std::sync::Mutex<Option<String>>>,
     /// Scanner pause handle — add scan_type strings to pause specific scanners.
@@ -405,8 +407,6 @@ pub fn run() {
                     let _ = startup_catalog.discover_names();
                 });
             }
-            #[cfg(windows)]
-            let diagnostic_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut router = ToolRouter::new();
             if let Some((portable, catalog)) = portable.as_ref().zip(portable_catalog.as_ref()) {
                 portable_tools::register(&mut router, portable, Arc::clone(catalog));
@@ -421,8 +421,10 @@ pub fn run() {
                 router.register(Box::new(web_fetch::WebFetchTool));
             }
             #[cfg(windows)]
+            let diagnostic_jobs = Arc::new(portable_tools::jobs::Jobs::default());
+            #[cfg(windows)]
             if let Some(catalog) = &portable_catalog {
-                portable_tools::runner_tool::register(&mut router, Arc::clone(catalog), app_dir.join("Reports"), Arc::clone(&diagnostic_cancelled));
+                portable_tools::runner_tool::register(&mut router, Arc::clone(catalog), app_dir.join("Reports"), db_arc.clone(), diagnostic_jobs.clone());
             }
             ui_tools::register_ui_tools(&mut router);
             if is_portable {
@@ -467,8 +469,6 @@ pub fn run() {
                 orchestrator.enable_portable();
 
             }
-            #[cfg(windows)]
-            orchestrator.share_cancelled_flag(diagnostic_cancelled);
             let cancelled = orchestrator.cancelled_flag();
 
             // Build the scanner manager with registered scanners.
@@ -504,6 +504,8 @@ pub fn run() {
                 app_dir,
                 knowledge_dir,
                 cancelled,
+                #[cfg(windows)]
+                diagnostic_jobs,
                 scanner_trigger,
                 scanner_pause,
                 playbook_registry,

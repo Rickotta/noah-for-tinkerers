@@ -308,8 +308,8 @@ export async function getBuildCommit(): Promise<string | null> {
   return await invoke<string | null>("get_build_commit");
 }
 
-export async function cancelProcessing(): Promise<void> {
-  await invoke<void>("cancel_processing");
+export async function cancelProcessing(sessionId?: string): Promise<void> {
+  await invoke<void>("cancel_processing", sessionId ? { sessionId } : undefined);
 }
 
 export async function getTelemetryConsent(): Promise<boolean> {

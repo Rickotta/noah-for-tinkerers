@@ -30,3 +30,27 @@ Per elencare i playbook da rivedere senza cambiare i metadati editoriali:
 ```sh
 cargo test --locked -p noah-desktop --lib report_overdue_playbook_reviews -- --ignored --nocapture
 ```
+
+
+## Avanzamento verificabile
+
+- P0 `0812a2c`. Suite Rust e frontend passate su Linux. La [CI Windows P0](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52386644459) ha compilato l'app, eseguito le fixture e creato installer e ZIP portatile.
+- P1 `f4899c2`. La suite Rust locale include fixture dei cinque formati, duplicati JSON, dispositivi, timestamp, limiti e minimizzazione. La [CI Windows P1](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52393591536) verifica anche il lettore delle acquisizioni.
+
+## Uso degli strumenti in chat
+
+Copia il programma in `Tools`. Aggiungi la documentazione CLI TXT o
+Markdown nella sua cartella se vuoi preparare il profilo dalla chat.
+Chiedi a Noah una bozza con le opzioni documentate e poi l'attivazione.
+Noah mostra il profilo da approvare, lo lega all'hash dell'eseguibile e
+richiede conferma per ogni esecuzione. Per opzioni con valori o privilegi
+specifici, prepara un profilo locale verificando la documentazione del
+programma.
+
+L'avvio restituisce un ID di lavoro. Puoi continuare in chat o chiedere
+lo stato o l'annullamento. I report originali rimangono nella cartella
+dell'intervento. I riferimenti nelle risposte indicano acquisizione,
+sorgente e campo o riga. I numeri dei dispositivi valgono all'interno
+della singola sorgente. Le misure sconosciute con unità riconosciute
+usano identificativi numerici e i nomi originali rimangono nei file locali.
+La presenza di un report, da sola, non dimostra l'esito della diagnosi.

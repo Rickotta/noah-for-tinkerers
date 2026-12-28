@@ -27,6 +27,8 @@ mod report_analysis;
 mod elevation;
 #[cfg(windows)]
 mod profiles;
+#[cfg(any(windows, test))]
+pub(crate) mod jobs;
 #[cfg(windows)]
 pub(crate) use elevation::entry as diagnostic_worker_entry;
 

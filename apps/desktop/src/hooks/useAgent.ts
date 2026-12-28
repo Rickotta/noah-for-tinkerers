@@ -284,12 +284,12 @@ export function useAgent(): UseAgentReturn {
 
   const cancelProcessing = useCallback(async () => {
     try {
-      await commands.cancelProcessing();
+      await commands.cancelProcessing(sessionId ?? undefined);
     } catch (err) {
       console.error("Failed to cancel:", err);
       throw err;
     }
-  }, []);
+  }, [sessionId]);
 
   return { sendMessage, sendConfirmation, sendEvent, cancelProcessing, isProcessing };
 }

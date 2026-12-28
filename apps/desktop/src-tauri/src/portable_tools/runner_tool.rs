@@ -14,19 +14,23 @@ pub(crate) fn register(
     router: &mut crate::agent::tool_router::ToolRouter,
     catalog: Arc<Catalog>,
     reports: PathBuf,
-    cancelled: Arc<AtomicBool>,
+    db: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
+    jobs: Arc<super::jobs::Jobs>,
 ) {
     router.register(Box::new(Inventory(Arc::clone(&catalog))));
     router.register(Box::new(super::profiles::DocumentedOptions(Arc::clone(
         &catalog,
     ))));
     router.register(Box::new(super::profiles::Propose(Arc::clone(&catalog))));
+    router.register(Box::new(super::profiles::Activate(Arc::clone(&catalog))));
     router.register(Box::new(Import(Arc::clone(&catalog))));
     router.register(Box::new(EvidenceReader(reports.clone())));
+    router.register(Box::new(super::jobs::Control(Arc::clone(&jobs))));
     router.register(Box::new(Runner {
         catalog,
         reports,
-        cancelled,
+        jobs,
+        db,
     }));
 }
 
@@ -100,7 +104,11 @@ impl Tool for EvidenceReader {
         SafetyTier::ReadOnly
     }
 
-    async fn execute(&self, input: &Value) -> Result<ToolResult> {
+    async fn execute(&self, _input: &Value) -> Result<ToolResult> {
+        anyhow::bail!("Evidence requires a diagnostic session")
+    }
+
+    async fn execute_in_session(&self, input: &Value, session_id: &str) -> Result<ToolResult> {
         let capture = input["capture"]
             .as_str()
             .context("Missing capture")?
@@ -111,7 +119,7 @@ impl Tool for EvidenceReader {
             .to_owned();
         let metric = input["metric"].as_str().map(str::to_owned);
         let offset = input["offset"].as_u64().unwrap_or(0).min(4000) as usize;
-        let reports = self.0.clone();
+        let reports = super::jobs::session_reports(&self.0, session_id);
         tokio::task::spawn_blocking(move || {
             // Filesystem errors can contain private absolute paths.
             let data = evidence_page(&reports, &capture, &source, metric.as_deref(), offset)
@@ -154,9 +162,32 @@ pub(super) struct Profile {
     pub(super) cli: bool,
     pub(super) timeout_seconds: Option<u64>,
     working_directory: Option<String>,
-    report: Option<String>,
+    pub(super) report: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) approved_sha256: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(super) approval_each_run: bool,
     destructive: bool,
     elevated: bool,
+}
+
+pub(super) fn valid_digest(hash: &str) -> bool {
+    hash.len() == 64
+        && hash
+            .bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+}
+
+pub(super) fn valid_report(name: &str) -> bool {
+    archive_path(name)
+        && Path::new(name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| {
+                ["json", "csv", "txt", "html", "xml", "htm"]
+                    .iter()
+                    .any(|allowed| ext.eq_ignore_ascii_case(allowed))
+            })
 }
 
 impl Profile {
@@ -180,13 +211,8 @@ impl Profile {
                             .working_directory
                             .as_deref()
                             .is_none_or(archive_path)
-                        && profile.report.as_ref().is_none_or(|name| archive_path(name)
-                            && Path::new(name)
-                                .extension()
-                                .and_then(|s| s.to_str())
-                                .is_some_and(|ext| ["json", "csv", "txt", "html", "xml", "htm"]
-                                    .iter()
-                                    .any(|allowed| ext.eq_ignore_ascii_case(allowed)))),
+                        && profile.report.as_deref().is_none_or(valid_report)
+                        && profile.approved_sha256.as_deref().is_none_or(valid_digest),
                     "Invalid diagnostic profile"
                 );
                 Ok(profile)
@@ -330,7 +356,8 @@ impl Tool for Import {
 struct Runner {
     catalog: Arc<Catalog>,
     reports: PathBuf,
-    cancelled: Arc<AtomicBool>,
+    jobs: Arc<super::jobs::Jobs>,
+    db: Arc<tokio::sync::Mutex<rusqlite::Connection>>,
 }
 
 #[derive(Deserialize, Serialize, Clone)]
@@ -387,7 +414,7 @@ pub(super) fn executable(root: &Path, path: &str) -> Result<PathBuf> {
     Ok(root.join(path))
 }
 
-fn digest(file: &mut File) -> Result<String> {
+pub(super) fn digest(file: &mut File) -> Result<String> {
     let len = file.metadata()?.len();
     ensure!(
         len <= MAX_BINARY,
@@ -404,6 +431,10 @@ fn digest(file: &mut File) -> Result<String> {
 impl Plan {
     pub(super) fn requires_elevation(&self) -> bool {
         self.profile.elevated
+    }
+
+    fn approval_each_run(&self) -> bool {
+        self.profile.destructive || self.profile.elevated || self.profile.approval_each_run
     }
 
     fn working_directory(&self, exe: &Path) -> Result<PathBuf> {
@@ -435,7 +466,14 @@ pub(super) fn run_verified(
     let cwd = plan.working_directory(&exe)?;
     let _working = lock_directories(&cwd)?;
     let mut image = open_plain(&exe)?;
-    if digest(&mut image)? != plan.sha256 || Profile::load(&exe)? != plan.profile {
+    if digest(&mut image)? != plan.sha256
+        || Profile::load(&exe)? != plan.profile
+        || plan
+            .profile
+            .approved_sha256
+            .as_deref()
+            .is_some_and(|hash| hash != plan.sha256)
+    {
         return Ok(windows_runner::Outcome::not_launched("identity_invalid"));
     }
     if windows_runner::elevated()? != plan.profile.elevated {
@@ -489,10 +527,15 @@ impl Tool for Runner {
                 sha256: digest(&mut open_plain(&exe)?)?,
                 profile: Profile::load(&exe)?,
             };
+            ensure!(
+                plan.profile
+                    .approved_sha256
+                    .as_deref()
+                    .is_none_or(|hash| hash == plan.sha256),
+                "The executable changed after profile activation. Review its profile locally."
+            );
             let parameters = serde_json::to_value(&plan)?;
-            let previously_approved = !plan.profile.destructive
-                && !plan.profile.elevated
-                && remembered(&local, &parameters)?;
+            let previously_approved = !plan.approval_each_run() && remembered(&local, &parameters)?;
             Ok(Some(PreparedExecution {
                 parameters,
                 previously_approved,
@@ -504,7 +547,7 @@ impl Tool for Runner {
     async fn record_approval(&self, parameters: &Value) -> Result<()> {
         use std::io::Write;
         let plan: Plan = serde_json::from_value(parameters.clone())?;
-        if plan.profile.destructive || plan.profile.elevated {
+        if plan.approval_each_run() {
             return Ok(());
         }
         let root = self.catalog.root.clone();
@@ -540,49 +583,118 @@ impl Tool for Runner {
         .await?
     }
 
-    async fn execute(&self, input: &Value) -> Result<ToolResult> {
+    async fn execute(&self, _input: &Value) -> Result<ToolResult> {
+        anyhow::bail!("A diagnostic run requires a session")
+    }
+
+    async fn execute_in_session(&self, input: &Value, session_id: &str) -> Result<ToolResult> {
+        use crate::safety::journal;
+
         let plan: Plan = serde_json::from_value(input.clone())?;
         let root = self.catalog.root.join("Tools");
-        let reports = self.reports.clone();
-        let cancelled = Arc::clone(&self.cancelled);
-        tokio::task::spawn_blocking(move || {
-            if cancelled.load(Ordering::Acquire) {
-                return Ok(status("cancelled"));
-            }
-            let exe = executable(&root, &plan.path)?;
-            let cwd = plan.working_directory(&exe)?;
-            // Reject stale plans before opening the UAC prompt; the launch
-            // worker checks again while holding the image open.
-            if digest(&mut open_plain(&exe)?)? != plan.sha256
-                || Profile::load(&exe)? != plan.profile
+        let reports = super::jobs::session_reports(&self.reports, session_id);
+        let db = Arc::clone(&self.db);
+        let Some(job) = self.jobs.reserve(session_id, &plan.path)? else {
+            return Ok(status("busy"));
+        };
+        let id = job.id().to_owned();
+        let data =
+            json!({"status":"queued","job":id,"launch":"pending","diagnosis":"not_evaluated"});
+        let audit = json!({"local_operation":"external_tool_run","job":id}).to_string();
+        {
+            let conn = db.lock().await;
+            if let Err(error) =
+                journal::save_llm_trace(&conn, session_id, &audit, &data.to_string())
             {
-                return Ok(status("identity_invalid"));
+                self.jobs.remove(&id);
+                return Err(error);
             }
-            crate::portable::ensure_dir(&reports)?;
-            let _reports = lock_directories(&reports)?;
-            let id = uuid::Uuid::new_v4().simple().to_string();
-            let capture = reports.join(format!("diagnostic-{id}"));
-            fs::create_dir(&capture)?;
-            let _capture = lock_directories(&capture)?;
-            let report = plan.profile.report.as_ref().map(|name| cwd.join(name));
-            let previous_report = report.as_ref().and_then(|path| fingerprint(path));
-            let result = if plan.requires_elevation() && !windows_runner::elevated()? {
-                super::elevation::launch(&root, &plan, &capture, &cancelled)
-            } else {
-                run_verified(&root, &plan, &capture, || cancelled.load(Ordering::Acquire))
+        }
+        let session_id = session_id.to_owned();
+        tokio::spawn(async move {
+            let worker = Arc::clone(&job);
+            let result = tokio::task::spawn_blocking(move || {
+                run_capture(&root, &reports, &plan, worker.id(), worker.cancellation())
+            })
+            .await;
+            let mut outcome = match result {
+                Ok(Ok(result)) => result.data,
+                _ => json!({"status":"execution_error","diagnosis":"not_evaluated"}),
+            };
+            let audit_outcome = json!({
+                "status":outcome["status"],"launch":outcome["launch"],
+                "execution":outcome["execution"],"acquisition":outcome["acquisition"],
+                "exit_code":outcome["exit_code"]
+            });
+            {
+                let conn = db.lock().await;
+                if journal::save_llm_trace(&conn, &session_id, &audit, &audit_outcome.to_string())
+                    .is_err()
+                {
+                    outcome["audit"] = json!("write_failed");
+                }
             }
-            .unwrap_or_else(|_| windows_runner::Outcome::not_launched("launch_failed"));
-            Ok(summarize_run(
-                result,
-                report.as_deref(),
-                previous_report,
-                &capture,
-                &id,
-                &exe,
-            ))
-        })
-        .await?
+            job.finish(outcome);
+        });
+        Ok(ToolResult::read_only(data.to_string(), data))
     }
+}
+
+fn run_capture(
+    root: &Path,
+    reports: &Path,
+    plan: &Plan,
+    id: &str,
+    cancelled: &AtomicBool,
+) -> Result<ToolResult> {
+    let exe = executable(root, &plan.path)?;
+    let cwd = plan.working_directory(&exe)?;
+    if cancelled.load(Ordering::Acquire) {
+        return Ok(summarize_run(
+            windows_runner::Outcome::not_launched("cancelled"),
+            None,
+            None,
+            reports,
+            id,
+            &exe,
+        ));
+    }
+    // Reject stale plans before opening the UAC prompt; the launch
+    // worker checks again while holding the image open.
+    if digest(&mut open_plain(&exe)?)? != plan.sha256 || Profile::load(&exe)? != plan.profile {
+        return Ok(summarize_run(
+            windows_runner::Outcome::not_launched("identity_invalid"),
+            None,
+            None,
+            reports,
+            id,
+            &exe,
+        ));
+    }
+    let reports_root = reports.parent().context("Missing reports root")?;
+    crate::portable::ensure_dir(reports_root)?;
+    let _reports_root = lock_directories(reports_root)?;
+    crate::portable::ensure_dir(reports)?;
+    let _reports = lock_directories(reports)?;
+    let capture = reports.join(id);
+    fs::create_dir(&capture)?;
+    let _capture = lock_directories(&capture)?;
+    let report = plan.profile.report.as_ref().map(|name| cwd.join(name));
+    let previous_report = report.as_ref().and_then(|path| fingerprint(path));
+    let result = if plan.requires_elevation() && !windows_runner::elevated()? {
+        super::elevation::launch(root, plan, &capture, cancelled)
+    } else {
+        run_verified(root, plan, &capture, || cancelled.load(Ordering::Acquire))
+    }
+    .unwrap_or_else(|_| windows_runner::Outcome::not_launched("launch_failed"));
+    Ok(summarize_run(
+        result,
+        report.as_deref(),
+        previous_report,
+        &capture,
+        id,
+        &exe,
+    ))
 }
 
 fn summarize_run(
@@ -651,7 +763,7 @@ fn summarize_run(
         "exit_code": result.exit_code,
         "acquisition": acquisition,
         "diagnosis": "not_evaluated",
-        "capture": format!("diagnostic-{id}"),
+        "capture": result.launched.then_some(id),
         "output_truncated": result.output_truncated,
         "results": acquired,
     });
@@ -727,6 +839,116 @@ mod tests {
         assert!(evidence_page(root.path(), id, "report", None, 0).is_err());
     }
 
+    #[tokio::test]
+    #[ignore = "requires the native CLI and GUI fixtures built by test-portable-runner.ps1"]
+    async fn native_jobs_capture_evidence_and_cancel_without_blocking_a_chat() {
+        use super::super::jobs::{Control, Jobs};
+
+        let fixtures = PathBuf::from(std::env::var_os("NOAH_NATIVE_FIXTURES").unwrap());
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("Tools");
+        let reports = root.path().join("Reports");
+        fs::create_dir(&tools).unwrap();
+        let db_path = root.path().join("journal.sqlite");
+        let db = Arc::new(tokio::sync::Mutex::new(
+            crate::safety::journal::init_db(db_path.to_str().unwrap()).unwrap(),
+        ));
+        let elevated = windows_runner::elevated().unwrap();
+        for (name, cli, argument, report) in [
+            ("gui.exe", false, "sleep", None),
+            ("probe.exe", true, "evidence", Some("sample.json")),
+        ] {
+            fs::copy(fixtures.join(name), tools.join(name)).unwrap();
+            let profile = json!({"args":[argument],"cli":cli,"elevated":elevated,"report":report});
+            fs::write(
+                tools.join(name).with_extension("noah.json"),
+                profile.to_string(),
+            )
+            .unwrap();
+        }
+        let jobs = Arc::new(Jobs::default());
+        let runner = Runner {
+            catalog: Arc::new(Catalog::at_root(root.path())),
+            reports: reports.clone(),
+            jobs: Arc::clone(&jobs),
+            db: Arc::clone(&db),
+        };
+        let control = Control(jobs);
+        let start = |name: &str| {
+            let runner = &runner;
+            let input = json!({"path":name});
+            async move {
+                let plan = runner.prepare_execution(&input).await.unwrap().unwrap();
+                let data = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    runner.execute_in_session(&plan.parameters, "a"),
+                )
+                .await
+                .unwrap()
+                .unwrap()
+                .data;
+                assert_eq!(data["status"], "queued");
+                data["job"].as_str().unwrap().to_owned()
+            }
+        };
+        let wait_for = |job: String| {
+            let control = &control;
+            async move {
+                tokio::time::timeout(Duration::from_secs(10), async {
+                    loop {
+                        let data = control
+                            .execute_in_session(&json!({"job":job}), "a")
+                            .await
+                            .unwrap()
+                            .data;
+                        if data["execution"].is_string() || data["status"] == "execution_error" {
+                            return data;
+                        }
+                        tokio::time::sleep(Duration::from_millis(20)).await;
+                    }
+                })
+                .await
+                .unwrap()
+            }
+        };
+        let gui = start("gui.exe").await;
+        let cli = start("probe.exe").await;
+        let result = wait_for(cli.clone()).await;
+        assert_eq!(result["execution"], "exited", "{result}");
+        assert_eq!(result["acquisition"], "captured");
+        assert_eq!(result["diagnosis"], "not_evaluated");
+        let page = EvidenceReader(reports)
+            .execute_in_session(
+                &json!({
+                    "capture":cli,"source":"report","metric":"temperature_c"
+                }),
+                "a",
+            )
+            .await
+            .unwrap()
+            .data;
+        assert_eq!(page["evidence"][0]["value"], 43.);
+        let request = json!({"job":gui,"action":"cancel"});
+        assert_eq!(
+            control
+                .execute_in_session(&request, "a")
+                .await
+                .unwrap()
+                .data["status"],
+            "cancellation_requested"
+        );
+        assert_eq!(wait_for(gui).await["execution"], "cancelled");
+        let conn = db.lock().await;
+        let records: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM llm_traces WHERE session_id = 'a'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(records, 4);
+    }
+
     #[test]
     fn timeouts_can_be_overridden_without_a_default_gui_deadline() {
         let mut plan = Plan {
@@ -766,7 +988,10 @@ mod tests {
         let runner = Runner {
             catalog,
             reports: root.path().join("Reports"),
-            cancelled: Arc::new(AtomicBool::new(false)),
+            jobs: Arc::new(super::super::jobs::Jobs::default()),
+            db: Arc::new(tokio::sync::Mutex::new(
+                rusqlite::Connection::open_in_memory().unwrap(),
+            )),
         };
         let first = runner.prepare_execution(&input).await.unwrap().unwrap();
         assert_eq!(first.parameters["profile"]["args"], json!([]));

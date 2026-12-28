@@ -32,5 +32,10 @@ pub trait Tool: Send + Sync {
         Ok(())
     }
 
+    /// The session ID is supplied by the orchestrator and never taken from model arguments.
+    async fn execute_in_session(&self, input: &Value, _session_id: &str) -> Result<ToolResult> {
+        self.execute(input).await
+    }
+
     async fn execute(&self, input: &Value) -> Result<ToolResult>;
 }

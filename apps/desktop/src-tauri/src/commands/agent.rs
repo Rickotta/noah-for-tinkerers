@@ -586,8 +586,12 @@ pub async fn deny_action(state: State<'_, AppState>, approval_id: String) -> Res
 }
 
 #[tauri::command]
-pub async fn cancel_processing(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn cancel_processing(state: State<'_, AppState>, session_id: Option<String>) -> Result<(), String> {
     state.cancelled.store(true, Ordering::SeqCst);
+    if let Some(_session_id) = session_id {
+        #[cfg(windows)]
+        state.diagnostic_jobs.cancel_session(&_session_id);
+    }
     Ok(())
 }
 

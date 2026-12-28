@@ -9,6 +9,12 @@ static int run(int argc, wchar_t **argv) {
     if (GetEnvironmentVariableW(L"NOAH_TEST_SECRET", NULL, 0) ||
         GetEnvironmentVariableW(L"MISTRAL_API_KEY", NULL, 0)) return 4;
     if (argc == 2 && !wcscmp(argv[1], L"sleep")) { Sleep(60000); return 0; }
+    if (argc == 2 && !wcscmp(argv[1], L"evidence")) {
+        FILE *report;
+        if (fopen_s(&report, "sample.json", "wb")) return 8;
+        fputs("{\"temperature\":43,\"device\":\"PRIVATE_SYNTHETIC\"}", report);
+        return fclose(report) ? 9 : 0;
+    }
     if (argc == 2 && !wcscmp(argv[1], L"delayed")) {
         Sleep(350);
         DWORD written;

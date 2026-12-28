@@ -1,13 +1,15 @@
 use std::{io::Write, sync::Arc};
 
 use super::{
-    runner_tool::{executable, Profile},
+    runner_tool::{digest, executable, valid_report, Profile},
+    windows_runner::wide,
     *,
 };
 use noah_tools::PreparedExecution;
 
 pub(super) struct DocumentedOptions(pub Arc<Catalog>);
 pub(super) struct Propose(pub Arc<Catalog>);
+pub(super) struct Activate(pub Arc<Catalog>);
 
 fn input(path: &Value) -> Result<&str> {
     path.as_str()
@@ -109,7 +111,14 @@ fn proposal(value: &Value, flags: &[String]) -> Result<Profile> {
     let mut profile = Profile::default();
     profile.args = args;
     profile.cli = true;
-    profile.description = "Review these options and any required values before activating.".into();
+    profile.description = "CLI options from local documentation. Confirm each run.".into();
+    if let Some(report) = value.get("report") {
+        let path = report
+            .as_str()
+            .filter(|path| valid_report(path))
+            .context("Use a supported relative report filename")?;
+        profile.report = Some(path.to_owned());
+    }
     Ok(profile)
 }
 
@@ -123,7 +132,7 @@ impl Tool for Propose {
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"path":{"type":"string"},"document":{"type":"string"},
-            "switches":{"type":"array","items":{"type":"string"}}},
+            "switches":{"type":"array","items":{"type":"string"}},"report":{"type":"string"}},
             "required":["path","document","switches"],"additionalProperties":false})
     }
     fn safety_tier(&self) -> SafetyTier {
@@ -131,7 +140,9 @@ impl Tool for Propose {
     }
     async fn prepare_execution(&self, value: &Value) -> Result<Option<PreparedExecution>> {
         ensure!(
-            value.as_object().is_some_and(|fields| fields.len() == 3),
+            value.as_object().is_some_and(|fields| fields
+                .keys()
+                .all(|key| ["path", "document", "switches", "report"].contains(&key.as_str()))),
             "Unexpected proposal arguments"
         );
         let path = input(&value["path"])?.to_owned();
@@ -139,8 +150,9 @@ impl Tool for Propose {
         let root = self.0.root.join("Tools");
         let value = value.clone();
         tokio::task::spawn_blocking(move || {
-            let (_, flags) = options(&root, &path, &document)?;
-            let profile = proposal(&value, &flags)?;
+            let (image, flags) = options(&root, &path, &document)?;
+            let mut profile = proposal(&value, &flags)?;
+            profile.approved_sha256 = Some(digest(&mut open_plain(&image)?)?);
             Ok(Some(PreparedExecution {
                 parameters: json!({"path":path, "document":document, "profile":profile}),
                 previously_approved: false,
@@ -155,7 +167,7 @@ impl Tool for Propose {
         let profile: Profile = serde_json::from_value(value["profile"].clone())?;
         tokio::task::spawn_blocking(move || {
             let (image, flags) = options(&root, &path, &document)?;
-            let current = proposal(&json!({"switches":profile.args}), &flags)?;
+            let current = checked_profile(&image, &flags, &profile, false)?;
             ensure!(current == profile, "The documented options have changed");
             let destination = image.with_extension("noah-proposal.json");
             let _directories =
@@ -164,11 +176,119 @@ impl Tool for Propose {
                 .create_new(true)
                 .write(true)
                 .open(&destination)?;
-            file.write_all(&serde_json::to_vec_pretty(&profile)?)?;
+            save_profile(&mut file, &profile)?;
             let data = json!({"status":"draft_saved","executable":path,"activation_required":true});
             Ok(ToolResult::read_only(data.to_string(), data))
         })
         .await?
+    }
+}
+
+fn save_profile(file: &mut File, profile: &Profile) -> Result<()> {
+    file.write_all(&serde_json::to_vec_pretty(profile)?)?;
+    file.sync_all()?;
+    Ok(())
+}
+
+fn checked_profile(
+    image: &Path,
+    flags: &[String],
+    draft: &Profile,
+    activate: bool,
+) -> Result<Profile> {
+    let image_hash = digest(&mut open_plain(image)?)?;
+    ensure!(
+        draft
+            .approved_sha256
+            .as_ref()
+            .is_none_or(|hash| *hash == image_hash),
+        "The executable changed since this profile was proposed"
+    );
+    let mut args = json!({"switches":draft.args});
+    if let Some(report) = &draft.report {
+        args["report"] = json!(report);
+    }
+    let mut profile = proposal(&args, flags)?;
+    profile.approved_sha256 = Some(image_hash);
+    profile.approval_each_run = activate;
+    Ok(profile)
+}
+
+fn activation(root: &Path, path: &str, document: &str) -> Result<(PathBuf, Profile)> {
+    let (image, flags) = options(root, path, document)?;
+    let parent = image.parent().context("Missing profile folder")?;
+    let _guard = lock_directories(parent)?;
+    let target = image.with_extension("noah.json");
+    ensure!(
+        fs::symlink_metadata(&target).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+        "An active profile already exists"
+    );
+    let draft: Profile = serde_json::from_slice(&read_bounded(
+        &image.with_extension("noah-proposal.json"),
+        MAX_MANIFEST,
+    )?)?;
+    let active = checked_profile(&image, &flags, &draft, true)?;
+    Ok((target, active))
+}
+
+#[async_trait]
+impl Tool for Activate {
+    fn name(&self) -> &str {
+        "external_tool_activate_profile"
+    }
+    fn description(&self) -> &str {
+        "Ask the operator to activate a saved CLI draft. Activation is tied to this executable and every run still requires confirmation. Does not launch anything."
+    }
+    fn input_schema(&self) -> Value {
+        document_schema()
+    }
+    fn safety_tier(&self) -> SafetyTier {
+        SafetyTier::NeedsApproval
+    }
+    async fn prepare_execution(&self, value: &Value) -> Result<Option<PreparedExecution>> {
+        ensure!(
+            value.as_object().is_some_and(|fields| fields.len() == 2),
+            "Unexpected activation arguments"
+        );
+        let path = input(&value["path"])?.to_owned();
+        let document = input(&value["document"])?.to_owned();
+        let root = self.0.root.join("Tools");
+        tokio::task::spawn_blocking(move || {
+            let (_, profile) = activation(&root, &path, &document)?;
+            Ok(Some(PreparedExecution {
+                parameters: json!({"path":path,"document":document,"profile":profile}),
+                previously_approved: false,
+            }))
+        })
+        .await?
+    }
+    async fn execute(&self, value: &Value) -> Result<ToolResult> {
+        let path = input(&value["path"])?.to_owned();
+        let document = input(&value["document"])?.to_owned();
+        let reviewed: Profile = serde_json::from_value(value["profile"].clone())?;
+        let root = self.0.root.join("Tools");
+        tokio::task::spawn_blocking(move || {
+            let (target, profile) = activation(&root, &path, &document)?;
+            ensure!(profile == reviewed, "The executable or draft changed after approval");
+            let parent = target.parent().context("Missing profile folder")?;
+            let _guard = lock_directories(parent)?;
+            let staged = parent.join(format!(".profile-{}", uuid::Uuid::new_v4()));
+            let written = (|| -> Result<()> {
+                let mut file = fs::OpenOptions::new().create_new(true).write(true).open(&staged)?;
+                save_profile(&mut file, &profile)?;
+                drop(file);
+                // Unlike rename on Windows, MoveFileW fails if target already exists.
+                let moved = unsafe { windows_sys::Win32::Storage::FileSystem::MoveFileW(
+                    wide(&staged).as_ptr(), wide(&target).as_ptr(),
+                ) };
+                ensure!(moved != 0, "Could not activate diagnostic profile");
+                Ok(())
+            })();
+            if written.is_err() { let _ = fs::remove_file(staged); }
+            written?;
+            let data = json!({"status":"profile_activated","executable":path,"run_confirmation_required":true});
+            Ok(ToolResult::read_only(data.to_string(), data))
+        }).await?
     }
 }
 
@@ -182,5 +302,37 @@ mod tests {
         assert!(proposal(&json!({"switches":["--scan"]}), &known).is_ok());
         assert!(proposal(&json!({"switches":["--erase"]}), &known).is_err());
         assert!(proposal(&json!({"switches":["--scan","user-data.txt"]}), &known).is_err());
+        assert!(proposal(
+            &json!({"switches":["--scan"],"report":"../user.json"}),
+            &known
+        )
+        .is_err());
+    }
+    #[tokio::test]
+    async fn activation_rechecks_the_binary_and_protects_existing_profiles() {
+        let root = tempfile::tempdir().unwrap();
+        let tools = root.path().join("Tools");
+        fs::create_dir(&tools).unwrap();
+        let image = tools.join("diagnostic.exe");
+        fs::write(&image, b"fixture").unwrap();
+        fs::write(tools.join("readme.txt"), "Use --scan").unwrap();
+        let catalog = Arc::new(Catalog::at_root(root.path()));
+        let propose = Propose(catalog.clone());
+        let draft = propose.prepare_execution(&json!({
+            "path":"diagnostic.exe","document":"readme.txt","switches":["--scan"],"report":"output.json"
+        })).await.unwrap().unwrap();
+        propose.execute(&draft.parameters).await.unwrap();
+        assert!(!image.with_extension("noah.json").exists());
+
+        let activate = Activate(catalog);
+        let input = json!({"path":"diagnostic.exe","document":"readme.txt"});
+        let reviewed = activate.prepare_execution(&input).await.unwrap().unwrap();
+        assert!(!reviewed.previously_approved);
+        fs::write(&image, b"replacement").unwrap();
+        assert!(activate.execute(&reviewed.parameters).await.is_err());
+        fs::write(&image, b"fixture").unwrap();
+        let data = activate.execute(&reviewed.parameters).await.unwrap().data;
+        assert_eq!(data["run_confirmation_required"], true);
+        assert!(activate.execute(&reviewed.parameters).await.is_err());
     }
 }
