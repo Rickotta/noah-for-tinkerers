@@ -40,7 +40,8 @@ Chiedi a Noah di scegliere un programma per una diagnosi oppure indica
 il suo nome. L'AI può leggere nome, percorso relativo, descrizione e versione
 quando disponibili. Senza profilo il programma viene avviato senza parametri,
 nella sua directory. Noah chiede una conferma al primo avvio. Memorizza
-in SQLite una chiave derivata da SHA-256, percorso e profilo. Se cambia
+in `Config` una ricevuta legata a SHA-256, percorso e profilo, condivisa
+tra interventi. Il journal SQLite conserva l’esito di ogni avvio. Se cambia
 l'EXE o il profilo, chiede una nuova conferma. La normale opzione
 **Approva tutto** non si applica al catalogo.
 
@@ -63,8 +64,9 @@ argomenti da adattare alla documentazione ufficiale del programma.
 ```
 
 Ometti `args` se la documentazione non specifica una CLI. `cli: false`
-lascia disponibile l'interfaccia grafica. `report` indica un file TXT,
-CSV, JSON o HTML nella directory del programma. Noah acquisisce il report
+lascia disponibile l'interfaccia grafica. Il campo facoltativo
+`working_directory` indica una sottocartella dell'EXE. `report` indica un file TXT,
+CSV, JSON o HTML relativo alla directory di lavoro. Noah acquisisce il report
 se è nuovo o è cambiato durante l'esecuzione. Il timer predefinito è di
 120 secondi e può essere configurato da 1 a 600. I profili elevati o
 distruttivi richiedono conferma ogni volta.

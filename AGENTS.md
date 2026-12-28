@@ -35,6 +35,6 @@ private repo; don't reintroduce billing/paywall/account code here.)
 - Keep the installed and USB distributions on the same Tauri binary and frontend. Select portable mode before WebView initialization.
 - Keep per-intervention journals, WebView data and reports in the portable layout. Keep portable keys in process memory.
 - Share one dynamic `Tools` catalog and native runner across installed and portable Windows. Scan without executing, validate ZIPs before import, and reject reparse points and linked executables.
-- Keep the launcher separate from the shell. Accept only a catalog path from the model. Read arguments from a local profile. Bind remembered approval to the executable SHA-256, path and profile in SQLite. Require per-run approval for elevated and destructive profiles.
+- Keep the launcher separate from the shell. Accept only a catalog path from the model. Read arguments from a local profile. Bind remembered approval to the executable SHA-256, path and profile in shared catalog configuration. Keep the operation audit in SQLite. Require per-run approval for elevated and destructive profiles.
 - Start Windows processes with an explicit credentials-free environment and a Job Object for cancellation. Windows UAC remains an operator decision. Keep unstructured output local and send only bounded structured results to providers.
 - On `openai-integration`, use the fork's Windows trial workflow for unsigned ZIP and offline installer prereleases.
