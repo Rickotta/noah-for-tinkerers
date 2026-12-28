@@ -33,3 +33,20 @@ it("requires a dedicated approval for a native external diagnostic", async () =>
   fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("approve_action", { approvalId: "external-diagnostic" }));
 });
+
+it("requires approval to save a documented profile draft", () => {
+  useSessionStore.setState({
+    autoConfirm: true,
+    pendingApproval: {
+      approval_id: "diagnostic-profile",
+      tool_name: "external_tool_propose_profile",
+      description: "",
+      reason: "",
+      parameters: { path: "Vendor/tool.exe", profile: { args: ["--report"] } },
+    },
+  });
+  render(<ActionApproval />);
+  expect(screen.getByText("Save this inactive diagnostic profile draft? Review it before activating it.")).toBeTruthy();
+  expect(screen.getByText('["--report"]')).toBeTruthy();
+  expect(invoke).not.toHaveBeenCalled();
+});

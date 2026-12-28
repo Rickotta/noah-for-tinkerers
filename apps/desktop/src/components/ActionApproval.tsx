@@ -9,7 +9,8 @@ import { useLocale } from "../i18n";
 export function ActionApproval() {
   const { t } = useLocale();
   const pendingApproval = useSessionStore((s) => s.pendingApproval);
-  const needsManualApproval = pendingApproval?.tool_name === "external_tool_run" || pendingApproval?.tool_name === "external_tool_import";
+  const needsManualApproval = pendingApproval?.tool_name === "external_tool_run" || pendingApproval?.tool_name === "external_tool_import"
+    || pendingApproval?.tool_name === "external_tool_propose_profile";
   const setPendingApproval = useSessionStore((s) => s.setPendingApproval);
   const autoConfirm = useSessionStore((s) => s.autoConfirm);
   const setAutoConfirm = useSessionStore((s) => s.setAutoConfirm);
@@ -109,7 +110,11 @@ export function ActionApproval() {
   if (!pendingApproval || (autoConfirm && !needsManualApproval)) return null;
 
   const reason = needsManualApproval
-    ? t(pendingApproval.tool_name === "external_tool_import" ? "approval.externalImportReason" : "approval.externalDiagnosticReason")
+    ? t(pendingApproval.tool_name === "external_tool_import"
+      ? "approval.externalImportReason"
+      : pendingApproval.tool_name === "external_tool_propose_profile"
+        ? "approval.externalProfileReason"
+        : "approval.externalDiagnosticReason")
     : pendingApproval.reason || t("approval.defaultReason");
 
   const parameters = pendingApproval.parameters;
