@@ -9,6 +9,12 @@ on:
       - apps/desktop/src-tauri/tauri.windows.conf.json
       - scripts/package-portable.ps1
   workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: Publish tested Windows artifacts from this run
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
   group: windows-trial-${{ github.ref }}
@@ -66,6 +72,7 @@ jobs:
         run: |
           ./scripts/package-portable.ps1 -Executable target/x86_64-pc-windows-msvc/release/noah-desktop.exe -OutputZip Noah-Portable-Windows-x64.zip -SmokeTest
       - name: Publish fork-only prerelease
+        if: inputs.publish_prerelease == true
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

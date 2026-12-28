@@ -61,10 +61,12 @@ try {
 $env:NOAH_NATIVE_FIXTURES = $Fixture
 $env:NOAH_TEST_SECRET = 'synthetic-only'
 try {
-    & $harness portable_tools:: --include-ignored --nocapture
-    if ($LASTEXITCODE -ne 0) { throw ('Native catalog and process tests exited with 0x{0:X8}.' -f $LASTEXITCODE) }
-    & $harness mistral_portable_cpu_z_chat_uses_the_approval_and_report_contract
-    if ($LASTEXITCODE -ne 0) { throw 'The simulated Mistral discussion failed.' }
+    & $harness
+    if ($LASTEXITCODE -ne 0) { throw ('Windows Rust baseline failed with 0x{0:X8}.' -f $LASTEXITCODE) }
+    & $harness portable_tools:: --ignored --nocapture
+    if ($LASTEXITCODE -ne 0) { throw ('Windows native process fixtures failed with 0x{0:X8}.' -f $LASTEXITCODE) }
+    & $harness report_overdue_playbook_reviews --ignored --nocapture
+    if ($LASTEXITCODE -ne 0) { throw 'The playbook maintenance inventory failed.' }
 } finally {
     Remove-Item Env:NOAH_NATIVE_FIXTURES, Env:NOAH_TEST_SECRET
 }
