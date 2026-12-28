@@ -35,4 +35,5 @@ private repo; don't reintroduce billing/paywall/account code here.)
 - Keep the installed and USB distributions on the same Tauri binary and frontend. Select portable mode before WebView initialization.
 - Keep per-intervention journals, WebView data and reports in the portable layout. Keep portable keys in process memory.
 - Use the existing router with a separate portable allowlist. Catalog identity is never permission to execute a binary. Send only validated, bounded diagnostics to providers. Import ZIPs as inert files, and gate any future external process on real Windows confinement and child-process tests.
+- Qualify each external operation on native Windows before enabling its image digest. Use the same LPAC runner with zero capabilities, no child processes, a bounded job and per-run approval. Stage only checked bytes on local NTFS and return typed metrics. Never launch an unqualified image, grant broader access on failure or interpret model input as command-line switches.
 - On `openai-integration`, use the fork's Windows trial workflow for unsigned ZIP and offline installer prereleases.
