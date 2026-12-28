@@ -1097,24 +1097,14 @@ impl Orchestrator {
         // report contents, and untrusted error strings are excluded.
         let execution_input = prepared.as_ref().map_or(tool_input, |plan| &plan.parameters);
         let result = tool.execute(execution_input).await;
-        if matches!(tool_name, "external_tool_run" | "external_tool_import")
+        if matches!(tool_name, "external_tool_run" | "external_tool_import" | "external_tool_propose_profile")
             || (self.portable && matches!(tool_name, "portable_health" | "external_tool_results")) {
             let status = match &result {
-                Ok(result) => match result.data["status"].as_str() {
-                    Some("manual_report") => "manual_report",
-                    Some("detected_manual_only") => "detected_manual_only",
-                    Some("unsupported_program") => "unsupported_program",
-                    Some("unsupported_operation") => "unsupported_operation",
-                    Some("elevation_required") => "elevation_required",
-                    Some("cancelled") => "cancelled",
-                    Some("timed_out") => "timed_out",
-                    Some("output_limit") => "output_limit",
-                    Some("launch_failed") => "launch_failed",
-                    Some("report_unavailable") => "report_unavailable",
-                    Some("identity_invalid") => "identity_invalid",
-                    Some("confined_run_failed") => "confined_run_failed",
-                    _ => "completed",
-                },
+                Ok(result) => result.data["status"].as_str().filter(|status| matches!(*status,
+                    "manual_report" | "report_unavailable" | "detected_manual_only" | "unsupported_program"
+                    | "elevation_required" | "elevation_failed" | "elevation_denied" | "standard_token_required"
+                    | "cancelled" | "timed_out" | "launch_failed" | "execution_error" | "identity_invalid" | "exited" | "nonzero_exit"
+                    | "not_attempted" | "imported" | "draft_saved")).unwrap_or("recorded"),
                 Err(_) => "rejected",
             };
             let conn = db.lock().await;

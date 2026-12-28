@@ -272,6 +272,14 @@ fn set_native_menu(app: &tauri::AppHandle, locale: &str) -> tauri::Result<()> {
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
+/// Handles only Noah’s internal Windows diagnostic subprocess modes.
+pub fn diagnostic_worker_entry() -> Option<i32> {
+    #[cfg(windows)]
+    { portable_tools::diagnostic_worker_entry() }
+    #[cfg(not(windows))]
+    { None }
+}
+
 pub fn run() {
     let portable = match portable::Portable::from_launch() {
         Ok(mode) => mode,

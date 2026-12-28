@@ -1,7 +1,7 @@
 use std::{
     ffi::{c_void, OsStr, OsString},
     fs::{File, OpenOptions},
-    io::{self, Write},
+    io::{self, Read, Write},
     mem::{size_of, size_of_val},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
@@ -9,28 +9,28 @@ use std::{
     },
     path::Path,
     ptr::{null, null_mut},
-    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, Instant},
 };
 
 use anyhow::{ensure, Context, Result};
 use windows_sys::Win32::{
     Foundation::{
-        SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE, WAIT_OBJECT_0,
-        WAIT_TIMEOUT,
+        SetHandleInformation, ERROR_BROKEN_PIPE, HANDLE, HANDLE_FLAG_INHERIT, INVALID_HANDLE_VALUE,
     },
     Security::{GetTokenInformation, TokenElevation, TOKEN_ELEVATION, TOKEN_QUERY},
     System::{
         JobObjects::{
-            CreateJobObjectW, JobObjectExtendedLimitInformation, SetInformationJobObject,
-            TerminateJobObject, JOBOBJECT_EXTENDED_LIMIT_INFORMATION,
-            JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
+            CreateJobObjectW, JobObjectBasicAccountingInformation,
+            JobObjectExtendedLimitInformation, QueryInformationJobObject, SetInformationJobObject,
+            TerminateJobObject, JOBOBJECT_BASIC_ACCOUNTING_INFORMATION,
+            JOBOBJECT_EXTENDED_LIMIT_INFORMATION, JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE,
         },
+        Pipes::{CreatePipe, PeekNamedPipe},
         SystemInformation::GetSystemWindowsDirectoryW,
         Threading::{
             CreateProcessW, DeleteProcThreadAttributeList, GetCurrentProcess, GetExitCodeProcess,
             InitializeProcThreadAttributeList, OpenProcessToken, ResumeThread,
-            UpdateProcThreadAttribute, WaitForSingleObject, CREATE_NO_WINDOW, CREATE_SUSPENDED,
+            UpdateProcThreadAttribute, CREATE_NO_WINDOW, CREATE_SUSPENDED,
             CREATE_UNICODE_ENVIRONMENT, EXTENDED_STARTUPINFO_PRESENT, PROCESS_INFORMATION,
             PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROC_THREAD_ATTRIBUTE_JOB_LIST,
             STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -40,11 +40,11 @@ use windows_sys::Win32::{
 
 pub(super) const CAPTURE_LIMIT: u64 = 256 * 1024;
 
-fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
+pub(super) fn wide(value: impl AsRef<OsStr>) -> Vec<u16> {
     value.as_ref().encode_wide().chain([0]).collect()
 }
 
-fn check(ok: i32) -> io::Result<()> {
+pub(super) fn check(ok: i32) -> io::Result<()> {
     if ok == 0 {
         Err(io::Error::last_os_error())
     } else {
@@ -52,7 +52,7 @@ fn check(ok: i32) -> io::Result<()> {
     }
 }
 
-fn handle(raw: HANDLE) -> io::Result<OwnedHandle> {
+pub(super) fn handle(raw: HANDLE) -> io::Result<OwnedHandle> {
     if raw.is_null() || raw == INVALID_HANDLE_VALUE {
         return Err(io::Error::last_os_error());
     }
@@ -117,7 +117,7 @@ impl Drop for Attributes {
 }
 
 // Encode one argument for the standard Windows C runtime argv parser.
-fn quote(argument: &OsStr, command: &mut Vec<u16>) {
+pub(super) fn quote(argument: &OsStr, command: &mut Vec<u16>) {
     const SLASH: u16 = b'\\' as u16;
     const QUOTE: u16 = b'"' as u16;
     command.push(QUOTE);
@@ -167,10 +167,95 @@ fn environment(capture: &Path) -> Result<Vec<u16>> {
     Ok(env)
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Outcome {
-    pub status: &'static str,
+    pub status: String,
+    pub launched: bool,
     pub exit_code: Option<u32>,
+    pub output_truncated: bool,
+}
+
+impl Outcome {
+    pub(super) fn not_launched(status: &str) -> Self {
+        Self {
+            status: status.into(),
+            launched: false,
+            exit_code: None,
+            output_truncated: false,
+        }
+    }
+}
+
+struct Capture {
+    reader: File,
+    file: File,
+    written: u64,
+    truncated: bool,
+}
+
+impl Capture {
+    fn new(path: &Path) -> Result<(Self, OwnedHandle)> {
+        let mut reader = null_mut();
+        let mut writer = null_mut();
+        check(unsafe { CreatePipe(&mut reader, &mut writer, null(), 65536) })?;
+        let reader = File::from(handle(reader)?);
+        let writer = handle(writer)?;
+        let file = OpenOptions::new().write(true).create_new(true).open(path)?;
+        Ok((
+            Self {
+                reader,
+                file,
+                written: 0,
+                truncated: false,
+            },
+            writer,
+        ))
+    }
+
+    fn drain(&mut self) -> Result<bool> {
+        let mut available = 0;
+        if let Err(error) = check(unsafe {
+            PeekNamedPipe(
+                self.reader.as_raw_handle(),
+                null_mut(),
+                0,
+                null_mut(),
+                &mut available,
+                null_mut(),
+            )
+        }) {
+            if error.raw_os_error() == Some(ERROR_BROKEN_PIPE as i32) {
+                return Ok(false);
+            }
+            return Err(error.into());
+        }
+        if available == 0 {
+            return Ok(false);
+        }
+        let mut chunk = [0; 8192];
+        let count = self
+            .reader
+            .read(&mut chunk[..8192.min(available as usize)])?;
+        let keep = count.min((CAPTURE_LIMIT - self.written) as usize);
+        self.file.write_all(&chunk[..keep])?;
+        self.written += keep as u64;
+        self.truncated |= keep < count;
+        Ok(count != 0)
+    }
+}
+
+fn active_processes(job: HANDLE) -> Result<u32> {
+    let mut info = JOBOBJECT_BASIC_ACCOUNTING_INFORMATION::default();
+    check(unsafe {
+        QueryInformationJobObject(
+            job,
+            JobObjectBasicAccountingInformation,
+            (&mut info as *mut JOBOBJECT_BASIC_ACCOUNTING_INFORMATION).cast(),
+            size_of_val(&info) as u32,
+            null_mut(),
+        )
+    })?;
+    Ok(info.ActiveProcesses)
 }
 
 pub(super) fn run(
@@ -179,14 +264,11 @@ pub(super) fn run(
     cwd: &Path,
     capture: &Path,
     gui: bool,
-    timeout: Duration,
-    cancelled: &AtomicBool,
+    timeout: Option<Duration>,
+    cancelled: impl Fn() -> bool,
 ) -> Result<Outcome> {
-    if cancelled.load(Ordering::Acquire) {
-        return Ok(Outcome {
-            status: "cancelled",
-            exit_code: None,
-        });
+    if cancelled() {
+        return Ok(Outcome::not_launched("cancelled"));
     }
     let job = handle(unsafe { CreateJobObjectW(null(), null()) })?;
     let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -200,19 +282,13 @@ pub(super) fn run(
         )
     })?;
 
-    let output = |name| {
-        OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(capture.join(name))
-    };
-    let stdout = output("stdout.txt")?;
-    let stderr = output("stderr.txt")?;
+    let (mut stdout, stdout_writer) = Capture::new(&capture.join("stdout.txt"))?;
+    let (mut stderr, stderr_writer) = Capture::new(&capture.join("stderr.txt"))?;
     let stdin = File::open("NUL")?;
     let io = [
         stdin.as_raw_handle(),
-        stdout.as_raw_handle(),
-        stderr.as_raw_handle(),
+        stdout_writer.as_raw_handle(),
+        stderr_writer.as_raw_handle(),
     ];
     for h in io {
         check(unsafe { SetHandleInformation(h, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) })?;
@@ -258,12 +334,11 @@ pub(super) fn run(
             &mut process,
         )
     });
+    drop(stdout_writer);
+    drop(stderr_writer);
     if let Err(error) = created {
         if error.raw_os_error() == Some(740) {
-            return Ok(Outcome {
-                status: "elevation_required",
-                exit_code: None,
-            });
+            return Ok(Outcome::not_launched("elevation_required"));
         }
         return Err(error).context("Windows refused the diagnostic process");
     }
@@ -275,42 +350,59 @@ pub(super) fn run(
         unsafe { ResumeThread(thread.as_raw_handle()) } == 1,
         "Could not resume diagnostic"
     );
-    let deadline = Instant::now() + timeout;
-    let status = loop {
-        if cancelled.load(Ordering::Acquire) {
-            break "cancelled";
+    let monitored = (|| -> Result<Outcome> {
+        let started = Instant::now();
+        let status = loop {
+            if cancelled() {
+                break "cancelled";
+            }
+            if timeout.is_some_and(|limit| started.elapsed() >= limit) {
+                break "timed_out";
+            }
+            let progress = stdout.drain()? | stderr.drain()?;
+            if active_processes(job.as_raw_handle())? == 0 {
+                break "exited";
+            }
+            if !progress {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        };
+        let mut code = None;
+        if status == "exited" {
+            let mut exit = 0;
+            check(unsafe { GetExitCodeProcess(process_handle.as_raw_handle(), &mut exit) })?;
+            code = Some(exit);
+        } else {
+            check(unsafe { TerminateJobObject(job.as_raw_handle(), 1) })?;
+            let wait_started = Instant::now();
+            while active_processes(job.as_raw_handle())? > 0
+                && wait_started.elapsed() < Duration::from_secs(5)
+            {
+                std::thread::sleep(Duration::from_millis(20));
+            }
         }
-        if Instant::now() >= deadline {
-            break "timed_out";
+        for _ in 0..32 {
+            if !(stdout.drain()? | stderr.drain()?) {
+                break;
+            }
         }
-        if stdout.metadata()?.len() > CAPTURE_LIMIT || stderr.metadata()?.len() > CAPTURE_LIMIT {
-            break "output_limit";
-        }
-        match unsafe { WaitForSingleObject(process_handle.as_raw_handle(), 50) } {
-            WAIT_OBJECT_0 => break "completed",
-            WAIT_TIMEOUT => continue,
-            _ => return Err(io::Error::last_os_error()).context("Could not wait for diagnostic"),
-        }
-    };
-    let mut code = 0;
-    if status == "completed" {
-        check(unsafe { GetExitCodeProcess(process_handle.as_raw_handle(), &mut code) })?;
-    }
-    // Stop any descendants even if the primary process exited successfully.
-    check(unsafe { TerminateJobObject(job.as_raw_handle(), 1) })?;
-    unsafe {
-        WaitForSingleObject(process_handle.as_raw_handle(), 5000);
-    }
-    drop(job);
-    for output in [stdout, stderr] {
-        if output.metadata()?.len() > CAPTURE_LIMIT {
-            output.set_len(CAPTURE_LIMIT)?;
-        }
-    }
-    Ok(Outcome {
-        status,
-        exit_code: (status == "completed").then_some(code),
-    })
+        Ok(Outcome {
+            status: if code.is_some_and(|code| code != 0) {
+                "nonzero_exit".into()
+            } else {
+                status.into()
+            },
+            launched: true,
+            exit_code: code,
+            output_truncated: stdout.truncated || stderr.truncated,
+        })
+    })();
+    Ok(monitored.unwrap_or_else(|_| Outcome {
+        status: "execution_error".into(),
+        launched: true,
+        exit_code: None,
+        output_truncated: stdout.truncated || stderr.truncated,
+    }))
 }
 
 pub(super) fn copy_report(path: &Path, capture: &Path) -> Result<Vec<u8>> {
@@ -418,11 +510,11 @@ mod tests {
                 &working,
                 &capture,
                 gui,
-                Duration::from_secs(8),
-                &cancelled,
+                Some(Duration::from_secs(8)),
+                || cancelled.load(Ordering::Acquire),
             )
             .unwrap();
-            assert_eq!(result.status, "completed");
+            assert_eq!(result.status, "nonzero_exit");
             assert_eq!(result.exit_code, Some(7));
             assert_eq!(
                 fs::read_to_string(capture.join("stdout.txt")).unwrap(),
@@ -437,6 +529,30 @@ mod tests {
                 b"private report marker"
             );
         }
+        for command in ["launcher", "spam"] {
+            let capture = scratch.path().join(command);
+            fs::create_dir(&capture).unwrap();
+            let result = run(
+                &fixtures.join("probe.exe"),
+                &[command.into()],
+                &working,
+                &capture,
+                false,
+                Some(Duration::from_secs(8)),
+                || false,
+            )
+            .unwrap();
+            assert_eq!(result.status, "exited");
+            assert_eq!(result.exit_code, Some(0));
+            let out = fs::read(capture.join("stdout.txt")).unwrap();
+            if command == "launcher" {
+                assert_eq!(out, b"delayed child");
+                assert!(!result.output_truncated);
+            } else {
+                assert_eq!(out.len() as u64, CAPTURE_LIMIT);
+                assert!(result.output_truncated);
+            }
+        }
         let capture = scratch.path().join("timeout");
         fs::create_dir(&capture).unwrap();
         let result = run(
@@ -445,8 +561,8 @@ mod tests {
             &working,
             &capture,
             false,
-            Duration::from_millis(600),
-            &cancelled,
+            Some(Duration::from_millis(600)),
+            || cancelled.load(Ordering::Acquire),
         )
         .unwrap();
         assert_eq!(result.status, "timed_out");
@@ -480,8 +596,8 @@ mod tests {
                     &working,
                     &capture,
                     false,
-                    Duration::from_secs(8),
-                    &cancelled
+                    Some(Duration::from_secs(8)),
+                    || cancelled.load(Ordering::Acquire)
                 )
                 .unwrap()
                 .status,
@@ -498,8 +614,8 @@ mod tests {
                     &working,
                     &capture,
                     true,
-                    Duration::from_secs(8),
-                    &AtomicBool::new(false)
+                    Some(Duration::from_secs(8)),
+                    || false
                 )
                 .unwrap()
                 .status,
@@ -508,5 +624,10 @@ mod tests {
         }
     }
 
-    use std::{fs, path::PathBuf};
+    use std::{
+        fs,
+        path::PathBuf,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+    use windows_sys::Win32::{Foundation::WAIT_OBJECT_0, System::Threading::WaitForSingleObject};
 }

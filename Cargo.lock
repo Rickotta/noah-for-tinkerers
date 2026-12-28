@@ -2406,6 +2406,7 @@ dependencies = [
  "hostname",
  "html2text",
  "noah-tools",
+ "quick-xml",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",

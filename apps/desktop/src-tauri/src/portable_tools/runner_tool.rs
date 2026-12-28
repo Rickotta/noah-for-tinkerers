@@ -17,6 +17,10 @@ pub(crate) fn register(
     cancelled: Arc<AtomicBool>,
 ) {
     router.register(Box::new(Inventory(Arc::clone(&catalog))));
+    router.register(Box::new(super::profiles::DocumentedOptions(Arc::clone(
+        &catalog,
+    ))));
+    router.register(Box::new(super::profiles::Propose(Arc::clone(&catalog))));
     router.register(Box::new(Import(Arc::clone(&catalog))));
     router.register(Box::new(Runner {
         catalog,
@@ -50,12 +54,12 @@ fn schema() -> Value {
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
-struct Profile {
-    description: String,
-    version: String,
-    args: Vec<String>,
-    cli: bool,
-    timeout_seconds: Option<u64>,
+pub(super) struct Profile {
+    pub(super) description: String,
+    pub(super) version: String,
+    pub(super) args: Vec<String>,
+    pub(super) cli: bool,
+    pub(super) timeout_seconds: Option<u64>,
     working_directory: Option<String>,
     report: Option<String>,
     destructive: bool,
@@ -78,9 +82,7 @@ impl Profile {
                             .args
                             .iter()
                             .all(|arg| arg.len() <= 512 && !arg.chars().any(char::is_control))
-                        && profile
-                            .timeout_seconds
-                            .is_none_or(|n| (1..=600).contains(&n))
+                        && profile.timeout_seconds.is_none_or(|n| n <= 86_400)
                         && profile
                             .working_directory
                             .as_deref()
@@ -89,7 +91,7 @@ impl Profile {
                             && Path::new(name)
                                 .extension()
                                 .and_then(|s| s.to_str())
-                                .is_some_and(|ext| ["json", "csv", "txt", "html"]
+                                .is_some_and(|ext| ["json", "csv", "txt", "html", "xml", "htm"]
                                     .iter()
                                     .any(|allowed| ext.eq_ignore_ascii_case(allowed)))),
                     "Invalid diagnostic profile"
@@ -128,7 +130,8 @@ impl Tool for Inventory {
         tokio::task::spawn_blocking(move || {
             const LIMIT: usize = 16;
             let mut rows = Vec::new();
-            for entry in catalog.refresh()? {
+            let entries = catalog.refresh()?;
+            for entry in &entries {
                 let lower = entry.path.to_lowercase();
                 let archive = lower.ends_with(".zip");
                 if !archive && !lower.ends_with(".exe") { continue; }
@@ -151,8 +154,19 @@ impl Tool for Inventory {
                 } else {
                     entry.version.as_deref().or_else(|| metadata.as_ref().map(|item| item.version.as_str()))
                 };
+                let folder = Path::new(&entry.path).parent().unwrap_or_else(|| Path::new(""));
+                let documents: Vec<_> = if archive { Vec::new() } else {
+                    entries.iter().filter_map(|candidate| {
+                        let file = Path::new(&candidate.path);
+                        let relative = file.strip_prefix(folder).ok()?;
+                        let extension = file.extension()?.to_str()?;
+                        (["md","txt"].iter().any(|ext| extension.eq_ignore_ascii_case(ext))
+                            && (relative.components().count() == 1
+                                || relative.starts_with("docs"))).then_some(relative)
+                    }).take(8).collect()
+                };
                 rows.push(json!({"name":name,"path":entry.path,"version":version,"description":description,
-                    "kind":if archive {"zip"} else {"exe"},"has_profile":!profile.args.is_empty() || profile.cli}));
+                    "kind":if archive {"zip"} else {"exe"},"has_profile":!profile.args.is_empty() || profile.cli,"documents":documents}));
             }
             let more = rows.len() > offset + LIMIT;
             let data = json!({"tools":rows.into_iter().skip(offset).take(LIMIT).collect::<Vec<_>>(),
@@ -183,8 +197,17 @@ impl Tool for Import {
         tokio::task::spawn_blocking(move || {
             let source = root.join(&path);
             let length = plain_file(&source)?.len();
-            ensure!(length <= 64 * 1024 * 1024, "Archive exceeds its size limit");
-            let (sha, safe) = inspect(&source, length, true)?;
+            let limits = ZipLimits::load(
+                &root
+                    .parent()
+                    .context("Missing catalog root")?
+                    .join("Config"),
+            )?;
+            ensure!(
+                length <= limits.compressed(),
+                "Archive exceeds its size limit"
+            );
+            let (sha, safe) = inspect(&source, length, Some(limits))?;
             ensure!(safe, "Unsupported or unsafe ZIP archive");
             Ok(Some(PreparedExecution {
                 parameters: json!({"path":path,"sha256":sha}),
@@ -217,8 +240,8 @@ struct Runner {
     cancelled: Arc<AtomicBool>,
 }
 
-#[derive(Deserialize, Serialize)]
-struct Plan {
+#[derive(Deserialize, Serialize, Clone)]
+pub(super) struct Plan {
     path: String,
     sha256: String,
     profile: Profile,
@@ -237,7 +260,7 @@ fn remembered(root: &Path, parameters: &Value) -> Result<bool> {
     Ok(read_bounded(&receipt(root, parameters)?, 64).is_ok_and(|bytes| bytes == CONSENT))
 }
 
-fn executable(root: &Path, path: &str) -> Result<PathBuf> {
+pub(super) fn executable(root: &Path, path: &str) -> Result<PathBuf> {
     let basename = path
         .rsplit('/')
         .next()
@@ -283,6 +306,63 @@ fn digest(file: &mut File) -> Result<String> {
         "Executable changed"
     );
     Ok(format!("{:x}", sha.finalize()))
+}
+
+impl Plan {
+    pub(super) fn requires_elevation(&self) -> bool {
+        self.profile.elevated
+    }
+
+    fn working_directory(&self, exe: &Path) -> Result<PathBuf> {
+        let folder = exe.parent().context("Missing program directory")?;
+        Ok(self
+            .profile
+            .working_directory
+            .as_ref()
+            .map_or_else(|| folder.to_owned(), |path| folder.join(path)))
+    }
+
+    fn timeout(&self) -> Option<Duration> {
+        let seconds =
+            self.profile
+                .timeout_seconds
+                .unwrap_or(if self.profile.cli { 120 } else { 0 });
+        (seconds > 0).then(|| Duration::from_secs(seconds))
+    }
+}
+
+pub(super) fn run_verified(
+    tools: &Path,
+    plan: &Plan,
+    capture: &Path,
+    cancelled: impl Fn() -> bool,
+) -> Result<windows_runner::Outcome> {
+    let exe = executable(tools, &plan.path)?;
+    let _folder = lock_directories(exe.parent().context("Missing program directory")?)?;
+    let cwd = plan.working_directory(&exe)?;
+    let _working = lock_directories(&cwd)?;
+    let mut image = open_plain(&exe)?;
+    if digest(&mut image)? != plan.sha256 || Profile::load(&exe)? != plan.profile {
+        return Ok(windows_runner::Outcome::not_launched("identity_invalid"));
+    }
+    if windows_runner::elevated()? != plan.profile.elevated {
+        return Ok(windows_runner::Outcome::not_launched(
+            if plan.profile.elevated {
+                "elevation_required"
+            } else {
+                "standard_token_required"
+            },
+        ));
+    }
+    windows_runner::run(
+        &exe,
+        &plan.profile.args,
+        &cwd,
+        capture,
+        !plan.profile.cli,
+        plan.timeout(),
+        cancelled,
+    )
 }
 
 fn fingerprint(path: &Path) -> Option<(SystemTime, String)> {
@@ -373,18 +453,17 @@ impl Tool for Runner {
         let reports = self.reports.clone();
         let cancelled = Arc::clone(&self.cancelled);
         tokio::task::spawn_blocking(move || {
-            if cancelled.load(Ordering::Acquire) { return Ok(status("cancelled")); }
-            let exe = executable(&root, &plan.path)?;
-            let folder = exe.parent().context("Missing program directory")?;
-            let cwd = plan.profile.working_directory.as_ref().map_or_else(|| folder.to_owned(), |path| folder.join(path));
-            let _working = lock_directories(&cwd)?;
-            let parents = lock_directories(folder)?;
-            let mut image = open_plain(&exe)?;
-            if digest(&mut image)? != plan.sha256 || Profile::load(&exe)? != plan.profile {
-                return Ok(status("identity_invalid"));
+            if cancelled.load(Ordering::Acquire) {
+                return Ok(status("cancelled"));
             }
-            if windows_runner::elevated()? != plan.profile.elevated {
-                return Ok(status(if plan.profile.elevated {"elevation_required"} else {"standard_token_required"}));
+            let exe = executable(&root, &plan.path)?;
+            let cwd = plan.working_directory(&exe)?;
+            // Reject stale plans before opening the UAC prompt; the launch
+            // worker checks again while holding the image open.
+            if digest(&mut open_plain(&exe)?)? != plan.sha256
+                || Profile::load(&exe)? != plan.profile
+            {
+                return Ok(status("identity_invalid"));
             }
             crate::portable::ensure_dir(&reports)?;
             let _reports = lock_directories(&reports)?;
@@ -394,37 +473,153 @@ impl Tool for Runner {
             let _capture = lock_directories(&capture)?;
             let report = plan.profile.report.as_ref().map(|name| cwd.join(name));
             let previous_report = report.as_ref().and_then(|path| fingerprint(path));
-            let timeout = Duration::from_secs(plan.profile.timeout_seconds.unwrap_or(120));
-            let result = windows_runner::run(&exe, &plan.profile.args, &cwd, &capture, !plan.profile.cli, timeout, &cancelled);
-            drop(image);
-            drop(parents);
-            let Ok(result) = result else { return Ok(status("launch_failed")); };
-            let mut data = json!({"status":result.status,"exit_code":result.exit_code,"capture":format!("diagnostic-{id}")});
-            if result.status == "completed" {
-                if let Some(path) = report {
-                    let fresh = fingerprint(&path).is_some_and(|hash| Some(hash) != previous_report);
-                    if fresh {
-                        if let Ok(bytes) = windows_runner::copy_report(&path, &capture) {
-                            data["report_captured"] = json!(true);
-                            if let Some(adapter) = ADAPTERS.iter().find(|a| exe.file_name().is_some_and(|f| f.eq_ignore_ascii_case(a.executable))) {
-                                if let Ok(metrics) = report_metrics(adapter, &bytes) {
-                                    data["metrics"] = metrics;
-                                }
-                            }
+            let result = if plan.requires_elevation() && !windows_runner::elevated()? {
+                super::elevation::launch(&root, &plan, &capture, &cancelled)
+            } else {
+                run_verified(&root, &plan, &capture, || cancelled.load(Ordering::Acquire))
+            }
+            .unwrap_or_else(|_| windows_runner::Outcome::not_launched("launch_failed"));
+            Ok(summarize_run(
+                result,
+                report.as_deref(),
+                previous_report,
+                &capture,
+                &id,
+                &exe,
+            ))
+        })
+        .await?
+    }
+}
+
+fn summarize_run(
+    result: windows_runner::Outcome,
+    report: Option<&Path>,
+    previous_report: Option<(SystemTime, String)>,
+    capture: &Path,
+    id: &str,
+    exe: &Path,
+) -> ToolResult {
+    use super::report_analysis::{analyze, detect};
+
+    let mut acquired = serde_json::Map::new();
+    if result.launched {
+        for (stream, filename) in [("stdout", "stdout.txt"), ("stderr", "stderr.txt")] {
+            if let Ok(bytes) = read_bounded(&capture.join(filename), windows_runner::CAPTURE_LIMIT)
+            {
+                if bytes.is_empty() {
+                    continue;
+                }
+                let format = detect(&bytes);
+                let mut summary = json!({"bytes":bytes.len(),"format":format});
+                if let Ok(value) = analyze(format, &bytes) {
+                    summary["analysis"] = value;
+                }
+                acquired.insert(stream.into(), summary);
+            }
+        }
+        if let Some(path) = report {
+            let fresh = fingerprint(path).is_some_and(|stamp| Some(stamp) != previous_report);
+            if fresh {
+                if let Ok(bytes) = windows_runner::copy_report(path, capture) {
+                    let format = path
+                        .extension()
+                        .and_then(|ext| ext.to_str())
+                        .unwrap_or("txt");
+                    let mut summary = json!({"bytes": bytes.len(), "format":format});
+                    if let Ok(value) = analyze(format, &bytes) {
+                        summary["analysis"] = value;
+                    }
+                    if let Some(adapter) = ADAPTERS.iter().find(|a| {
+                        exe.file_name()
+                            .is_some_and(|f| f.eq_ignore_ascii_case(a.executable))
+                    }) {
+                        if let Ok(metrics) = report_metrics(adapter, &bytes) {
+                            summary["adapter_metrics"] = metrics;
                         }
                     }
+                    acquired.insert("report".into(), summary);
                 }
             }
-            // Stream and unstructured report text remain on disk. Send only
-            // bounded typed metrics and process status through the chat.
-            Ok(ToolResult::read_only(data.to_string(), data))
-        }).await?
+        }
     }
+    let acquisition = if !result.launched {
+        "not_attempted"
+    } else if acquired.is_empty() {
+        "empty"
+    } else {
+        "captured"
+    };
+    let data = json!({
+        "status": result.status,
+        "launch": if result.launched { "started" } else { "not_started" },
+        "execution": if result.launched { result.status.as_str() } else { "not_started" },
+        "exit_code": result.exit_code,
+        "acquisition": acquisition,
+        "diagnosis": "not_evaluated",
+        "capture": format!("diagnostic-{id}"),
+        "output_truncated": result.output_truncated,
+        "results": acquired,
+    });
+    ToolResult::read_only(data.to_string(), data)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exit_code_alone_is_never_a_diagnosis() {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(
+            root.path().join("stdout.txt"),
+            "valid but unstructured output",
+        )
+        .unwrap();
+        let result = summarize_run(
+            windows_runner::Outcome {
+                status: "exited".into(),
+                launched: true,
+                exit_code: Some(0),
+                output_truncated: false,
+            },
+            None,
+            None,
+            root.path(),
+            "sample",
+            Path::new("program.exe"),
+        );
+        assert_eq!(result.data["launch"], "started");
+        assert_eq!(result.data["acquisition"], "captured");
+        assert_eq!(result.data["diagnosis"], "not_evaluated");
+        assert!(!result.data.to_string().contains("unstructured output"));
+        let missing = summarize_run(
+            windows_runner::Outcome::not_launched("elevation_denied"),
+            None,
+            None,
+            root.path(),
+            "sample",
+            Path::new("program.exe"),
+        );
+        assert_eq!(missing.data["launch"], "not_started");
+        assert_eq!(missing.data["acquisition"], "not_attempted");
+    }
+
+    #[test]
+    fn timeouts_can_be_overridden_without_a_default_gui_deadline() {
+        let mut plan = Plan {
+            path: "gui.exe".into(),
+            sha256: String::new(),
+            profile: Profile::default(),
+        };
+        assert_eq!(plan.timeout(), None);
+        plan.profile.cli = true;
+        assert_eq!(plan.timeout(), Some(Duration::from_secs(120)));
+        plan.profile.timeout_seconds = Some(0);
+        assert_eq!(plan.timeout(), None);
+        plan.profile.timeout_seconds = Some(3600);
+        assert_eq!(plan.timeout(), Some(Duration::from_secs(3600)));
+    }
 
     #[tokio::test]
     async fn catalog_refresh_and_approval_follow_exe_and_profile_changes() {

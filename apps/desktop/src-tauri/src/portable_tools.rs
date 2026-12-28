@@ -21,6 +21,15 @@ mod windows_runner;
 #[cfg(windows)]
 pub(crate) mod runner_tool;
 
+#[cfg(any(windows, test))]
+mod report_analysis;
+#[cfg(windows)]
+mod elevation;
+#[cfg(windows)]
+mod profiles;
+#[cfg(windows)]
+pub(crate) use elevation::entry as diagnostic_worker_entry;
+
 const MAX_FILES: usize = 256;
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 const MAX_REPORT: u64 = 256 * 1024;
@@ -102,12 +111,43 @@ pub struct Item {
     dependency: Option<&'static str>,
 }
 
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct ZipLimits {
+    compressed_mib: u64,
+    expanded_mib: u64,
+}
+
+impl Default for ZipLimits {
+    fn default() -> Self { Self { compressed_mib: 64, expanded_mib: 512 } }
+}
+
+impl ZipLimits {
+    fn load(config: &Path) -> Result<Self> {
+        let path = config.join("zip-limits.json");
+        match path.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(error) => Err(error.into()),
+            Ok(_) => {
+                let limits: Self = serde_json::from_slice(&read_bounded(&path, 4096)?)?;
+                ensure!((1..=256).contains(&limits.compressed_mib)
+                    && (1..=2048).contains(&limits.expanded_mib), "Invalid ZIP size limits");
+                Ok(limits)
+            }
+        }
+    }
+
+    fn compressed(self) -> u64 { self.compressed_mib * 1024 * 1024 }
+    fn expanded(self) -> u64 { self.expanded_mib * 1024 * 1024 }
+}
+
 #[derive(Clone)]
 struct CachedDigest {
     modified: SystemTime,
     length: u64,
     sha256: String,
     archive_ok: bool,
+    limits: Option<ZipLimits>,
 }
 
 pub struct Catalog {
@@ -180,7 +220,8 @@ impl Catalog {
         let _paths = lock_directories(&source_root)?;
         let mut file = open_plain(&source_root.join(relative))?;
         let size = file.metadata()?.len();
-        ensure!(size <= 64 * 1024 * 1024, "Archive exceeds its size limit");
+        let limits = ZipLimits::load(&self.root.join("Config"))?;
+        ensure!(size <= limits.compressed(), "Archive exceeds its size limit");
         let mut digest = Sha256::new();
         ensure!(
             std::io::copy(&mut (&mut file).take(size + 1), &mut digest)? == size,
@@ -192,7 +233,7 @@ impl Catalog {
         );
         // Validate and extract from the same handle. The Windows share mode
         // does not permit writes while this operation is in progress.
-        let mut archive = safe_zip(file)?;
+        let mut archive = safe_zip(file, limits)?;
         let destination_root = source_root.join("Imported");
         crate::portable::ensure_dir(&destination_root)?;
         let _destination_paths = lock_directories(&destination_root)?;
@@ -226,6 +267,7 @@ impl Catalog {
         let manifests = self.manifests();
         let mut catalog = Vec::new();
         let mut hash_budget = 1024 * 1024 * 1024;
+        let zip_limits = ZipLimits::load(&self.root.join("Config"));
         for path in files {
             let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
                 continue;
@@ -258,17 +300,21 @@ impl Catalog {
             };
             if extension == "exe" || extension == "zip" {
                 item.status = "unverified";
-                let max_size = if extension == "zip" {
-                    64 * 1024 * 1024
-                } else {
-                    MAX_BINARY
-                };
+                let limits = if extension == "zip" {
+                    let Ok(limits) = &zip_limits else {
+                        item.status = "rejected";
+                        catalog.push(item);
+                        continue;
+                    };
+                    Some(*limits)
+                } else { None };
+                let max_size = limits.map_or(MAX_BINARY, ZipLimits::compressed);
                 if let Ok(metadata) = plain_file(&path) {
                     if metadata.len() > max_size {
                         item.status = "rejected";
                     } else if let Ok(modified) = metadata.modified() {
                         let same = cache.get(&path).is_some_and(|known| {
-                            known.modified == modified && known.length == metadata.len()
+                            known.modified == modified && known.length == metadata.len() && known.limits == limits
                         });
                         if !same {
                             cache.remove(&path);
@@ -278,7 +324,7 @@ impl Catalog {
                             );
                             hash_budget -= metadata.len();
                             if let Ok((digest, archive_ok)) =
-                                inspect(&path, metadata.len(), extension == "zip")
+                                inspect(&path, metadata.len(), limits)
                             {
                                 cache.insert(
                                     path.clone(),
@@ -287,6 +333,7 @@ impl Catalog {
                                         length: metadata.len(),
                                         sha256: digest,
                                         archive_ok,
+                                        limits,
                                     },
                                 );
                             }
@@ -302,7 +349,7 @@ impl Catalog {
                             } else if let Some(manifest) = declared {
                                 // Re-hash a declared item even when its size and timestamp
                                 // match the cache. Neither value establishes identity.
-                                let digest = inspect(&path, metadata.len(), false)
+                                let digest = inspect(&path, metadata.len(), None)
                                     .ok()
                                     .map(|value| value.0);
                                 if digest
@@ -369,7 +416,7 @@ impl Catalog {
         path.push(name);
         let size = plain_file(&path)?.len();
         ensure!(size <= MAX_BINARY, "Program exceeds the size limit");
-        let (actual, _) = inspect(&path, size, false)?;
+        let (actual, _) = inspect(&path, size, None)?;
         ensure!(
             actual.eq_ignore_ascii_case(expected),
             "Program changed before approval"
@@ -584,16 +631,16 @@ fn open_plain(path: &Path) -> Result<File> {
     Ok(file)
 }
 
-fn inspect(path: &Path, length: u64, archive: bool) -> Result<(String, bool)> {
+fn inspect(path: &Path, length: u64, limits: Option<ZipLimits>) -> Result<(String, bool)> {
     let mut file = open_plain(path)?;
     let mut digest = Sha256::new();
     let mut remaining = (&mut file).take(length + 1);
     let read = std::io::copy(&mut remaining, &mut digest)?;
     ensure!(length == read, "File size changed during inspection");
-    let archive_ok = if archive {
+    let archive_ok = if let Some(limits) = limits {
         use std::io::Seek;
         file.rewind()?;
-        safe_zip(file).is_ok()
+        safe_zip(file, limits).is_ok()
     } else {
         true
     };
@@ -637,11 +684,12 @@ fn archive_path(name: &str) -> bool {
         })
 }
 
-fn safe_zip(mut file: File) -> Result<zip::ZipArchive<BufReader<File>>> {
+fn safe_zip(mut file: File, limits: ZipLimits) -> Result<zip::ZipArchive<BufReader<File>>> {
     // Limit central-directory metadata work before the ZIP library allocates
     // individual entries. ZIP64 and split archives are outside this catalog.
     use std::io::{Seek, SeekFrom};
     let length = file.metadata()?.len();
+    ensure!(length <= limits.compressed(), "Archive exceeds its size limit");
     let tail_size = length.min(65_557);
     file.seek(SeekFrom::Start(length - tail_size))?;
     let mut tail = vec![0; tail_size as usize];
@@ -697,7 +745,7 @@ fn safe_zip(mut file: File) -> Result<zip::ZipArchive<BufReader<File>>> {
             .checked_add(file.size())
             .context("Archive expansion overflow")?;
         ensure!(
-            total <= 512 * 1024 * 1024 && file.size() <= 200 * file.compressed_size().max(1),
+            total <= limits.expanded() && file.size() <= 200 * file.compressed_size().max(1),
             "Archive expansion limit exceeded"
         );
     }
@@ -1285,6 +1333,28 @@ mod tests {
     }
 
     #[test]
+    fn zip_limits_apply_to_import_and_cached_catalog_on_change() {
+        let (root, _, catalog) = test_case();
+        let tools = root.path().join("Tools");
+        let file = File::create(tools.join("large.zip")).unwrap();
+        let mut writer = zip::ZipWriter::new(file);
+        writer.start_file("fixture.txt", zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        writer.write_all(&vec![b'a'; 2 * 1024 * 1024]).unwrap();
+        writer.finish().unwrap();
+        let entry = catalog.refresh().unwrap().remove(0);
+        let digest = entry.sha256.unwrap();
+        assert_eq!(entry.status, "archive_only");
+        let config = root.path().join("Config/zip-limits.json");
+        fs::write(&config, br#"{"compressed_mib":8,"expanded_mib":1}"#).unwrap();
+        assert_eq!(catalog.refresh().unwrap()[0].status, "rejected");
+        assert!(catalog.import_archive("large.zip", &digest).is_err());
+        fs::write(&config, br#"{"compressed_mib":1,"expanded_mib":8}"#).unwrap();
+        assert!(catalog.import_archive("large.zip", &digest).is_err());
+        fs::write(&config, br#"{"compressed_mib":8,"expanded_mib":8}"#).unwrap();
+        catalog.import_archive("large.zip", &digest).unwrap();
+    }
+
+    #[test]
     fn archive_limits_reject_escape_and_active_content_without_extracting() {
         for name in [
             "../secret",
@@ -1304,6 +1374,6 @@ mod tests {
             .unwrap();
         writer.write_all(b"sample").unwrap();
         let file = writer.finish().unwrap();
-        assert!(safe_zip(file).is_err());
+        assert!(safe_zip(file, ZipLimits::default()).is_err());
     }
 }
