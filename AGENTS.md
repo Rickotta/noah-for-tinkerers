@@ -34,5 +34,5 @@ private repo; don't reintroduce billing/paywall/account code here.)
 ## Windows Portable
 - Keep the installed and USB distributions on the same Tauri binary and frontend. Select portable mode before WebView initialization.
 - Keep per-intervention journals, WebView data and reports in the portable layout. Keep portable keys in process memory.
-- Use the existing router with a separate portable allowlist. Catalog identity is never permission to execute a binary. Send only validated, bounded diagnostics to providers.
+- Use the existing router with a separate portable allowlist. Catalog identity is never permission to execute a binary. Send only validated, bounded diagnostics to providers. Import ZIPs as inert files, and gate any future external process on real Windows confinement and child-process tests.
 - On `openai-integration`, use the fork's Windows trial workflow for unsigned ZIP and offline installer prereleases.

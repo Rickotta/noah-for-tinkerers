@@ -23,7 +23,7 @@ Il pacchetto ufficiale contiene il runtime Microsoft WebView2 Fixed Version x64.
 
 ## Aggiungere strumenti e report
 
-Copia EXE, cartelle, ZIP e documentazione in `Tools`, quindi seleziona **Aggiorna catalogo**. Il riconoscimento del nome di un EXE non attesta la sua provenienza. Confronta SHA-256 con una fonte attendibile prima di registrare l'identità. Noah memorizza l'impronta in `Config/*.tool.json` e ricalcola l'hash delle identità dichiarate. Cambiare l'EXE richiede una nuova verifica. Il campo versione, se inserito, è una dichiarazione dell'operatore. Gli ZIP vengono inventariati con limiti sulle voci, sui percorsi e sulla dimensione dichiarata. Noah non li estrae. Il catalogo non scarica o ridistribuisce programmi di terzi.
+Copia EXE, cartelle, ZIP e documentazione in `Tools`, quindi seleziona **Aggiorna catalogo**. Il riconoscimento del nome di un EXE non attesta la sua provenienza. Confronta SHA-256 con una fonte attendibile prima di registrare l'identità. Noah memorizza l'impronta in `Config/*.tool.json` e ricalcola l'hash delle identità dichiarate. Cambiare l'EXE richiede una nuova verifica. Il campo versione, se inserito, è una dichiarazione dell'operatore. Gli ZIP vengono verificati prima dell’estrazione. Apri **Importa ZIP** e conferma per estrarli in una nuova cartella in `Tools/Imported`. Noah limita voci e byte, verifica di nuovo l’impronta e rifiuta i percorsi pericolosi. I file estratti vanno verificati singolarmente. Il catalogo non scarica o ridistribuisce programmi di terzi.
 
 Per importare una dichiarazione già verificata, copia un file `*.tool.json` in
 `Config`. Lo schema 1 richiede `id`, `name`, `version`, `sha256` ed
@@ -31,7 +31,7 @@ Per importare una dichiarazione già verificata, copia un file `*.tool.json` in
 come separatore e deve finire in `.exe`. La dichiarazione attesta
 l'impronta confrontata dall'operatore e non abilita operazioni arbitrarie.
 
-Noah usa funzioni native Windows per CPU, memoria e spazio sul volume di sistema. I programmi di terzi si avviano separatamente, sotto il controllo del tecnico. Un hash e un pulsante di approvazione non confinano un EXE. Questa versione non offre un runner automatico per EXE, shell, driver, modifiche del sistema, stress test o benchmark. Per un eventuale runner futuro servono isolamento di file e rete, identità verificata del pacchetto e prove sul sistema di destinazione.
+Noah usa funzioni native Windows per il conteggio di CPU e processi, la memoria e lo spazio sul volume di sistema. I programmi di terzi si avviano separatamente, sotto il controllo del tecnico. Un hash e un pulsante di approvazione non confinano un EXE. Questa versione non offre un runner automatico per EXE, shell, driver, modifiche del sistema, stress test o benchmark. Per un eventuale runner futuro servono isolamento di file e rete, identità verificata del pacchetto e prove sul sistema di destinazione.
 
 Per importare un risultato, copia **solo il report diagnostico** nella cartella `Reports` indicata nella schermata, poi chiedi il programma per nome. Noah invia al provider pochi valori tipizzati. Non invia il contenuto originale, percorsi, numeri di serie, archivi o eseguibili.
 
@@ -58,6 +58,27 @@ I report restano locali e vanno rimossi quando non servono più. Noah non normal
 
 L'edizione installabile conserva il flusso di installazione con WebView2 offline. Questa prerelease non sostituisce le verifiche di accettazione su Windows 10 e 11 x64 fisici, su NTFS ed exFAT, né il test dei provider con chiavi reali.
 
+
+## Confine dell'automazione esterna
+
+La modalità portatile rileva all'avvio i nomi degli EXE. La ricerca tramite
+`external_tool_results` restituisce solo lo stato del programma richiesto
+e le metriche consentite nell'intervento. Il contenuto delle anteprime
+TXT e Markdown in **Strumenti diagnostici** resta nell'interfaccia locale.
+
+L'approvazione nel catalogo memorizza l'identità di un file. Il router
+portatile espone raccolta nativa e importazione di metriche, senza capacità
+di avviare EXE, script o shell. Con gli strumenti attuali, tutti e sei
+i programmi di terzi restano manuali. I driver, i dischi fisici e i sensori
+del cliente non diventano disponibili automaticamente in un guest.
+
+Windows Sandbox è stato valutato per una singola operazione in sola
+lettura. Le cartelle mappate, la rete, gli appunti e il ciclo di vita del
+guest richiedono una verifica con il client Windows appropriato. Il runner
+Windows Server della build può verificare il confine dei file di Noah,
+ma non qualifica Windows Sandbox su una macchina cliente. Token limitati,
+Job Object, hash e firme da soli non confinano le letture sul filesystem
+host. [Configurazione Windows Sandbox](https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)
 
 ## Collaudo ancora necessario
 

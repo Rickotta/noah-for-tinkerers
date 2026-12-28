@@ -36,7 +36,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @noah/desktop exec tsc --noEmit
-      - run: pnpm --filter @noah/desktop test src/components/SettingsPanel.test.tsx src/lib/tauri-commands.test.ts src/i18n/index.test.ts
+      - run: pnpm --filter @noah/desktop test src/components/SettingsPanel.test.tsx src/components/PortableTools.test.tsx src/lib/tauri-commands.test.ts src/i18n/index.test.ts
       - name: Check diagnostic script without API calls
         shell: powershell
         run: |
@@ -48,6 +48,8 @@ jobs:
         env:
           NOAH_BUILD_COMMIT: ${{ github.sha }}
         run: pnpm --filter @noah/desktop tauri build --target x86_64-pc-windows-msvc --bundles nsis --no-sign --ci
+      - name: Test portable privacy and import on native Windows
+        run: cargo test --locked --release --target x86_64-pc-windows-msvc -p noah-desktop --lib -- portable_tools::tests
       - name: Package portable Windows x64 with official Fixed Version runtime
         run: |
           ./scripts/package-portable.ps1 -Executable target/x86_64-pc-windows-msvc/release/noah-desktop.exe -OutputZip Noah-Portable-Windows-x64.zip -SmokeTest
