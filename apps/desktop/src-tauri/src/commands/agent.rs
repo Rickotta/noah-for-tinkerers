@@ -3,7 +3,6 @@ use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use tauri::State;
-use tokio::sync::Mutex;
 
 use crate::safety::journal;
 use crate::AppState;
@@ -371,6 +370,10 @@ pub fn parse_assistant_ui(text: &str) -> Option<AssistantUiPayload> {
     }))
 }
 
+fn local_session_title(message: &str) -> String {
+    message.split_whitespace().take(6).collect::<Vec<_>>().join(" ").chars().take(60).collect()
+}
+
 // ── Shared agent turn logic ──
 
 async fn run_agent_turn(
@@ -381,9 +384,15 @@ async fn run_agent_turn(
     is_confirmation: Option<bool>,
     locale: Option<String>,
 ) -> Result<String, String> {
-    let meter = crate::agent::usage_meter::UsageMeter::new(Arc::clone(&state.model_catalog));
+    let mut orchestrator = state.orchestrator.lock().await;
+    let meter = {
+        let conn = state.db.lock().await;
+        crate::agent::usage_meter::UsageMeter::for_session(
+            Arc::clone(&state.model_catalog), &state.diagnostic_config_dir(), &conn, &session_id,
+        ).map_err(|error| error.to_string())?
+    };
     let result = meter.scope(run_agent_turn_inner(
-        &state, app_handle, &session_id, message, is_confirmation, locale.as_deref(), &meter,
+        &state, &mut orchestrator, app_handle, &session_id, message, is_confirmation, locale.as_deref(),
     )).await;
     let conn = state.db.lock().await;
     if let Err(error) = journal::save_intervention_usage(
@@ -396,15 +405,14 @@ async fn run_agent_turn(
 
 async fn run_agent_turn_inner(
     state: &AppState,
+    orchestrator: &mut crate::agent::orchestrator::Orchestrator,
     app_handle: tauri::AppHandle,
     session_id: &str,
     message: String,
     is_confirmation: Option<bool>,
     locale: Option<&str>,
-    meter: &crate::agent::usage_meter::UsageMeter,
 ) -> Result<String, String> {
-    let mut orchestrator = state.orchestrator.lock().await;
-    if state.portable.is_some() && orchestrator.llm_clone().contains_active_key(&message) {
+    if orchestrator.llm_clone().contains_active_key(&message) {
         return Err("Remove the API key from the chat message.".into());
     }
     orchestrator.restore_session_if_needed(session_id).await
@@ -434,38 +442,28 @@ async fn run_agent_turn_inner(
         }
     }
 
-    let needs_title = {
+    {
         let conn = state.db.lock().await;
-        journal::session_needs_title(&conn, &session_id).unwrap_or(false)
-    };
-
-    let title_handle = if needs_title {
-        let llm = orchestrator.llm_clone();
-        let msg = message.clone();
-        let sid = session_id.to_string();
-        let title_meter = meter.clone();
-        let title_locale = locale.clone();
-        let db: Arc<Mutex<rusqlite::Connection>> = Arc::clone(&state.db);
-        Some(tokio::spawn(async move {
-            if let Ok(title) = title_meter.scope(llm.generate_title(&msg, title_locale.as_deref())).await {
-                let conn = db.lock().await;
-                if let Err(e) = journal::update_session_title(&conn, &sid, &title) {
-                    eprintln!("[warn] Failed to set session title: {}", e);
+        if journal::session_needs_title(&conn, session_id).unwrap_or(false) {
+            let title = local_session_title(&message);
+            if !title.is_empty() {
+                if let Err(error) = journal::update_session_title(&conn, session_id, &title) {
+                    eprintln!("[warn] Failed to set session title: {error}");
                 }
             }
-        }))
-    } else {
-        None
-    };
+        }
+    }
 
     let result = orchestrator
         .send_message(session_id, &message, &app_handle, &state.db)
         .await
-        .map_err(|e| format!("Agent error: {e}"));
-    if let Some(handle) = title_handle {
-        let _ = handle.await;
-    }
-    let result = result?;
+        .map_err(|error| {
+            if error.is::<crate::agent::usage_meter::BudgetExceeded>() && locale.as_deref() == Some("it") {
+                "Limite diagnostico della sessione raggiunto.".into()
+            } else {
+                format!("Agent error: {error}")
+            }
+        })?;
 
     {
         let conn = state.db.lock().await;

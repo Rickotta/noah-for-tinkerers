@@ -182,10 +182,14 @@ pub async fn get_session_summary(
         transcript
     };
 
-    let meter = crate::agent::usage_meter::UsageMeter::new(state.model_catalog.clone());
     let orchestrator = state.orchestrator.lock().await;
+    let meter = {
+        let conn = state.db.lock().await;
+        crate::agent::usage_meter::UsageMeter::for_session(
+            state.model_catalog.clone(), &state.diagnostic_config_dir(), &conn, &session_id,
+        ).map_err(|error| error.to_string())?
+    };
     let result = meter.scope(orchestrator.generate_session_summary(&truncated)).await;
-    drop(orchestrator);
     let conn = state.db.lock().await;
     if let Err(error) = journal::save_intervention_usage(
         &conn, &session_id, "session_summary", if result.is_ok() { "completed" } else { "failed" }, &meter.finish(),

@@ -54,6 +54,12 @@ pub struct AppState {
     pub playbook_registry: Arc<RwLock<playbooks::PlaybookRegistry>>,
 }
 
+impl AppState {
+    fn diagnostic_config_dir(&self) -> PathBuf {
+        self.portable.as_ref().map_or_else(|| self.app_dir.clone(), |portable| portable.root().join("Config"))
+    }
+}
+
 #[derive(Clone, Default)]
 struct ProviderKeys {
     openai: String,

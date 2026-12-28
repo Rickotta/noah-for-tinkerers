@@ -147,6 +147,7 @@ impl Evidence {
                 "cores" | "number_of_cores" => Some(("cores", None, 1., 4096.)),
                 "threads" | "number_of_threads" => Some(("threads", None, 1., 4096.)),
                 "error_count" | "media_errors" => Some(("error_count", None, 0., 4_294_967_295.)),
+                "nvme_critical_warning" => Some(("nvme_critical_warning", None, 0., 255.)),
                 "latency_ms" | "mean_latency_ms" => Some(("latency_ms", Some("ms"), 0., 100_000.)),
                 "throughput_mib_per_second" => {
                     Some(("throughput_mib_per_second", Some("MiB/s"), 0., 10_000_000.))
@@ -161,6 +162,8 @@ impl Evidence {
                     Some("outside_parser_range")
                 } else if name == "error_count" && number > 0. {
                     Some("nonzero_error_count")
+                } else if name == "nvme_critical_warning" && number > 0. {
+                    Some("nvme_warning")
                 } else {
                     None
                 };
@@ -232,7 +235,7 @@ impl Evidence {
         }
     }
 
-    fn json(&mut self, node: &Raw, location: &Location, depth: usize) {
+    fn json(&mut self, node: &Raw, parent: &str, location: &Location, depth: usize) {
         if depth > 16 || self.pairs >= PAIR_LIMIT {
             self.limited = true;
             return;
@@ -251,8 +254,21 @@ impl Evidence {
                         break;
                     }
                     match node {
-                        Raw::Scalar(value) => self.pair(key, value, &location),
-                        _ if !private_key(&normalize(key)) => self.json(node, &location, depth + 1),
+                        Raw::Scalar(value) => {
+                            let name = match (parent, key.as_str()) {
+                                ("smart_status", "passed") => "smart_passed",
+                                ("temperature", "current") => "temperature_c",
+                                ("power_on_time", "hours") => "power_on_hours",
+                                ("nvme_smart_health_information_log", "critical_warning") => {
+                                    "nvme_critical_warning"
+                                }
+                                _ => key,
+                            };
+                            self.pair(name, value, &location);
+                        }
+                        _ if !private_key(&normalize(key)) => {
+                            self.json(node, key, &location, depth + 1)
+                        }
                         _ => {}
                     }
                 }
@@ -263,7 +279,7 @@ impl Evidence {
                         self.limited = true;
                         break;
                     }
-                    self.json(value, location, depth + 1);
+                    self.json(value, parent, location, depth + 1);
                 }
             }
             Raw::Scalar(_) => {}
@@ -503,7 +519,7 @@ pub(super) fn analyze(format: &str, bytes: &[u8]) -> Result<Evidence> {
     let text = decode(bytes)?;
     let mut result = Evidence::default();
     match format {
-        "json" => result.json(&serde_json::from_str(&text)?, &Location::default(), 0),
+        "json" => result.json(&serde_json::from_str(&text)?, "", &Location::default(), 0),
         "xml" => result.xml(&text)?,
         "csv" => result.csv(&text)?,
         "html" | "htm" => result.text(&html2text::from_read(text.as_bytes(), 160)),
@@ -611,6 +627,26 @@ mod tests {
             evidence.page(Some("smart_passed"), 0, 1)["evidence"][0]["anomaly"],
             "smart_failed"
         );
+    }
+
+    #[test]
+    fn smartctl_stdout_retains_health_measurements_without_drive_identifiers() {
+        let page = analyze(
+            "json",
+            br#"{
+            "smart_status":{"passed":false}, "serial_number":"PRIVATE_SERIAL",
+            "temperature":{"current":44}, "power_on_time":{"hours":101},
+            "nvme_smart_health_information_log":{"critical_warning":4,"media_errors":9}
+        }"#,
+        )
+        .unwrap()
+        .page(None, 0, 12);
+        assert_eq!(page["matches"], 5);
+        assert_eq!(page["evidence"][0]["anomaly"], "smart_failed");
+        assert_eq!(page["evidence"][1]["value"], 44.);
+        assert_eq!(page["evidence"][2]["value"], 101.);
+        assert_eq!(page["evidence"][3]["anomaly"], "nvme_warning");
+        assert!(!page.to_string().contains("PRIVATE_SERIAL"));
     }
 
     #[test]

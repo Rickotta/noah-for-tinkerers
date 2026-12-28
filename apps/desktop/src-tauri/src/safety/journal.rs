@@ -1292,6 +1292,26 @@ pub(crate) fn save_intervention_usage(
     Ok(())
 }
 
+pub(crate) fn diagnostic_quota(
+    conn: &Connection,
+    session_id: &str,
+) -> Result<crate::agent::usage_meter::Quota> {
+    conn.query_row(
+        "SELECT
+            COALESCE(SUM(COALESCE(json_extract(usage_json,'$.quota.calls'),
+                json_array_length(usage_json,'$.requests'),0)),0),
+            COALESCE(SUM(COALESCE(json_extract(usage_json,'$.quota.tokens'),
+                COALESCE(json_extract(usage_json,'$.input_tokens'),0)
+                + COALESCE(json_extract(usage_json,'$.output_tokens'),0))),0),
+            COALESCE(SUM(COALESCE(json_extract(usage_json,'$.quota.iterations'),0)),0)
+         FROM llm_interventions WHERE session_id = ?1",
+        [session_id],
+        |row| Ok(crate::agent::usage_meter::Quota {
+            calls: row.get(0)?, tokens: row.get(1)?, iterations: row.get(2)?,
+        }),
+    ).context("Could not load diagnostic budget usage")
+}
+
 pub fn get_setting(conn: &Connection, key: &str) -> Result<Option<String>> {
     let mut stmt = conn
         .prepare("SELECT value FROM settings WHERE key = ?1")

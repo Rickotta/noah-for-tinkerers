@@ -597,7 +597,7 @@ impl LlmClient {
         format!("{origin}{path}")
     }
 
-    /// Generate a short session title from the first user message using a fast, cheap model.
+    #[cfg(test)]
     pub async fn generate_title(&self, user_message: &str, locale: Option<&str>) -> Result<String> {
         let mut instructions = "Generate a short title (max 6 words) for a computer support session based on the user's message. Output only the title, nothing else. No quotes.".to_string();
         if let Some(language) = locale.and_then(crate::agent::prompts::response_language) {
@@ -836,6 +836,7 @@ impl LlmClient {
         repair_budget: &mut u8,
         cancelled: Option<&std::sync::atomic::AtomicBool>,
     ) -> Result<Response> {
+        super::usage_meter::reserve_iteration()?;
         let mistral = self.provider() == Provider::Mistral;
         let repair_enabled = mistral
             && chat_completions::is_mistral_nano(self.preferences.model.as_deref())
@@ -955,6 +956,9 @@ impl LlmClient {
         };
         let mut last_error: Option<anyhow::Error> = None;
 
+        let request = builder.try_clone().context("Could not prepare provider request")?.build()?;
+        let request_bytes = request.body().and_then(reqwest::Body::as_bytes).map_or(0, <[u8]>::len);
+
         for attempt in 0..=max_retries {
             if attempt > 0 {
                 // Exponential backoff: 1s, 2s, 4s
@@ -962,6 +966,7 @@ impl LlmClient {
                 tokio::time::sleep(delay).await;
             }
 
+            let reserved = super::usage_meter::reserve_request(request_bytes, body.max_tokens)?;
             let resp = match builder
                 .try_clone()
                 .context("Could not prepare provider request")?
@@ -977,7 +982,7 @@ impl LlmClient {
                     } else {
                         format!("Can't reach {provider_name} — check your internet connection.")
                     };
-                    super::usage_meter::record(provider, &requested_model, &Value::Null);
+                    super::usage_meter::record(provider, &requested_model, &Value::Null, reserved);
                     if matches!(provider, Provider::DeepSeek | Provider::Mistral)
                         && !error.is_connect()
                     {
@@ -993,13 +998,13 @@ impl LlmClient {
                 let payload = match resp.json::<Value>().await {
                     Ok(payload) => payload,
                     Err(_) => {
-                        super::usage_meter::record(provider, &requested_model, &Value::Null);
+                        super::usage_meter::record(provider, &requested_model, &Value::Null, reserved);
                         record_debug(Some(status.as_u16()), &Value::Null);
                         anyhow::bail!("Invalid {} response JSON", self.provider_name());
                     }
                 };
                 record_debug(Some(status.as_u16()), &payload);
-                super::usage_meter::record(provider, &requested_model, &payload);
+                super::usage_meter::record(provider, &requested_model, &payload, reserved);
                 return match &self.auth {
                     AuthMode::OpenAi(key) => openai::parse_response(payload, body, key),
                     AuthMode::DeepSeek(key) | AuthMode::Mistral(key) => {
@@ -1013,7 +1018,7 @@ impl LlmClient {
             let error_body = resp.text().await.unwrap_or_default();
             let usage_payload = serde_json::from_str::<Value>(&error_body).unwrap_or(Value::Null);
             record_debug(Some(status.as_u16()), &usage_payload);
-            super::usage_meter::record(provider, &requested_model, &usage_payload);
+            super::usage_meter::record(provider, &requested_model, &usage_payload, reserved);
 
             if (main || provider != Provider::Anthropic)
                 && is_context_limit_error(status, &error_body)

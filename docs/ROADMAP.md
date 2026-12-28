@@ -35,7 +35,7 @@ cargo test --locked -p noah-desktop --lib report_overdue_playbook_reviews -- --i
 ## Avanzamento verificabile
 
 - P0 `0812a2c`. Suite Rust e frontend passate su Linux. La [CI Windows P0](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52386644459) ha compilato l'app, eseguito le fixture e creato installer e ZIP portatile.
-- P1 `f4899c2`. La suite Rust locale include fixture dei cinque formati, duplicati JSON, dispositivi, timestamp, limiti e minimizzazione. La [CI Windows P1](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52393591536) verifica anche il lettore delle acquisizioni.
+- P1 `f4899c2`. La suite Rust locale include fixture dei cinque formati, duplicati JSON, dispositivi, timestamp, limiti e minimizzazione. La [CI Windows P1](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52393591536) ha verificato anche il lettore delle acquisizioni e la creazione dei due pacchetti.
 
 ## Uso degli strumenti in chat
 
@@ -54,3 +54,22 @@ sorgente e campo o riga. I numeri dei dispositivi valgono all'interno
 della singola sorgente. Le misure sconosciute con unità riconosciute
 usano identificativi numerici e i nomi originali rimangono nei file locali.
 La presenza di un report, da sola, non dimostra l'esito della diagnosi.
+
+
+## Budget diagnostico
+
+Configura `diagnostic-budget.json` in `Config` per l'edizione USB o nella
+directory dati di Noah per l'edizione installata. I valori predefiniti
+per sessione sono:
+
+```json
+{"calls":64,"tokens":300000,"iterations":40}
+```
+
+Il budget include tentativi HTTP, autocorrezioni e compressioni del
+contesto. SQLite conserva il consumo dopo ogni turno e riepilogo. Noah
+prenota una stima per il prossimo invio e la sostituisce con i token del
+provider quando disponibili. La tokenizzazione del provider può differire
+dalla stima locale. Un fallimento senza ricevuta conserva la prenotazione.
+Il costo rimane una stima separata basata sul consumo restituito.
+Nessun cambio automatico di provider o modello.
