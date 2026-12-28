@@ -1522,11 +1522,11 @@ mod tests {
         fn name(&self) -> &str { "external_tool_run" }
         fn description(&self) -> &str { "Run the confined CPU diagnostic" }
         fn input_schema(&self) -> Value {
-            json!({"type":"object","properties":{"name":{"type":"string","enum":["cpu-z"]},"operation":{"type":"string","enum":["cpu_summary"]}},"required":["name","operation"],"additionalProperties":false})
+            json!({"type":"object","properties":{"path":{"type":"string"}},"required":["path"],"additionalProperties":false})
         }
         fn safety_tier(&self) -> SafetyTier { SafetyTier::NeedsApproval }
         async fn execute(&self, input: &Value) -> Result<noah_tools::ToolResult> {
-            assert_eq!(input, &json!({"name":"cpu-z","operation":"cpu_summary"}));
+            assert_eq!(input, &json!({"path":"CPU-Z/cpuz_x64.exe"}));
             let response = json!({"status":"completed","metrics":{"cores":4,"threads":8}});
             Ok(noah_tools::ToolResult::read_only(response.to_string(), response))
         }
@@ -1546,7 +1546,7 @@ mod tests {
             .respond_with(ResponseTemplate::new(200).set_body_json(response("tool_calls", json!({
                 "role":"assistant","content":null,
                 "tool_calls":[{"id":"Abc123xYZ","type":"function","function":{
-                    "name":"external_tool_run","arguments":"{\"name\":\"cpu-z\",\"operation\":\"cpu_summary\"}"
+                    "name":"external_tool_run","arguments":"{\"path\":\"CPU-Z/cpuz_x64.exe\"}"
                 }}]
             }))))
             .up_to_n_times(1).expect(1).mount(&server).await;

@@ -14,7 +14,7 @@ afterEach(() => {
   useSessionStore.setState({ autoConfirm: false, pendingApproval: null });
 });
 
-it("requires a dedicated approval for a confined external diagnostic", async () => {
+it("requires a dedicated approval for a native external diagnostic", async () => {
   useSessionStore.setState({
     autoConfirm: true,
     pendingApproval: {

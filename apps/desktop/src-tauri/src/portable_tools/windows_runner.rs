@@ -1,7 +1,7 @@
 use std::{
     ffi::{c_void, OsStr, OsString},
-    fs::{self, File, OpenOptions},
-    io,
+    fs::{File, OpenOptions},
+    io::{self, Write},
     mem::{size_of, size_of_val},
     os::windows::{
         ffi::{OsStrExt, OsStringExt},
@@ -315,7 +315,11 @@ pub(super) fn run(
 
 pub(super) fn copy_report(path: &Path, capture: &Path) -> Result<Vec<u8>> {
     let content = super::read_bounded(path, CAPTURE_LIMIT)?;
-    fs::write(capture.join("report.txt"), &content)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(capture.join("report.txt"))?
+        .write_all(&content)?;
     Ok(content)
 }
 
@@ -504,5 +508,5 @@ mod tests {
         }
     }
 
-    use std::path::PathBuf;
+    use std::{fs, path::PathBuf};
 }
