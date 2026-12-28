@@ -1490,6 +1490,98 @@ mod tests {
         assert_tool_is_denied(llm).await;
     }
 
+    struct PortableMetricsFixture;
+
+    #[async_trait::async_trait]
+    impl noah_tools::Tool for PortableMetricsFixture {
+        fn name(&self) -> &str { "external_tool_run" }
+        fn description(&self) -> &str { "Run the confined CPU diagnostic" }
+        fn input_schema(&self) -> Value {
+            json!({"type":"object","properties":{"name":{"type":"string","enum":["cpu-z"]},"operation":{"type":"string","enum":["cpu_summary"]}},"required":["name","operation"],"additionalProperties":false})
+        }
+        fn safety_tier(&self) -> SafetyTier { SafetyTier::NeedsApproval }
+        async fn execute(&self, input: &Value) -> Result<noah_tools::ToolResult> {
+            assert_eq!(input, &json!({"name":"cpu-z","operation":"cpu_summary"}));
+            let response = json!({"status":"completed","metrics":{"cores":4,"threads":8}});
+            Ok(noah_tools::ToolResult::read_only(response.to_string(), response))
+        }
+    }
+
+    async fn assert_portable_cpu_chat<T>(model: &str, register: impl FnOnce(&mut Orchestrator) -> T) {
+        use wiremock::{matchers::{body_string_contains, path}, Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let response = |reason, message| json!({
+            "id":"completion","model":model,
+            "choices":[{"finish_reason":reason,"message":message}],
+            "usage":{"prompt_tokens":12,"completion_tokens":6}
+        });
+        Mock::given(path("/v1/chat/completions"))
+            .and(body_string_contains(format!(r#""model":"{model}""#)))
+            .and(body_string_contains("external_tool_run"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response("tool_calls", json!({
+                "role":"assistant","content":null,
+                "tool_calls":[{"id":"Abc123xYZ","type":"function","function":{
+                    "name":"external_tool_run","arguments":"{\"name\":\"cpu-z\",\"operation\":\"cpu_summary\"}"
+                }}]
+            }))))
+            .up_to_n_times(1).expect(1).mount(&server).await;
+        Mock::given(path("/v1/chat/completions"))
+            .and(body_string_contains(r#""tool_call_id":"Abc123xYZ""#))
+            .and(body_string_contains("completed"))
+            .and(body_string_contains("cores"))
+            .and(body_string_contains("threads"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(response("stop", json!({
+                "role":"assistant","content":"CPU-Z ha rilevato i core e i thread."
+            }))))
+            .expect(1).mount(&server).await;
+        let mut llm = LlmClient::with_test_auth(AuthMode::Mistral("mock-mistral-key".into()), server.uri());
+        llm.set_model_preferences(crate::agent::llm_client::ModelPreferences { model: Some(model.into()), reasoning: false });
+        let mut orch = test_orchestrator_with_llm(llm);
+        orch.enable_portable();
+        let _fixture = register(&mut orch);
+        let session = orch.create_session();
+        let db = orch.db.clone();
+        let pending = orch.pending_approvals.clone();
+        let app = tauri::test::mock_builder().build(tauri::test::mock_context(tauri::test::noop_assets())).unwrap();
+        let approve = async {
+            tokio::time::timeout(std::time::Duration::from_secs(8), async {
+                loop {
+                    {
+                        let mut approvals = pending.lock().await;
+                        if let Some(id) = approvals.keys().next().cloned() {
+                            approvals.remove(&id).unwrap().send(true).unwrap();
+                            break;
+                        }
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+            }).await.unwrap();
+        };
+        let (result, ()) = tokio::join!(
+            orch.send_message(&session, "Usa CPU-Z per controllare la CPU", app.handle(), &db), approve,
+        );
+        assert_eq!(result.unwrap(), "CPU-Z ha rilevato i core e i thread.");
+    }
+
+    #[tokio::test]
+    async fn mistral_portable_cpu_z_chat_uses_the_approval_and_report_contract() {
+        for model in ["mistral-5-nano", "mistral-5-flash"] {
+            assert_portable_cpu_chat(model, |orch| orch.router.register(Box::new(PortableMetricsFixture))).await;
+        }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires the official CPU-Z image and the native Windows runner"]
+    async fn windows_portable_cpu_z_chat_runs_the_official_image() {
+        for model in ["mistral-5-nano", "mistral-5-flash"] {
+            assert_portable_cpu_chat(model, |orch| {
+                let cancelled = orch.cancelled_flag();
+                crate::portable_tools::runner_tool::register_lab_tool(&mut orch.router, cancelled)
+            }).await;
+        }
+    }
+
     async fn assert_tool_is_denied(llm: LlmClient) {
         let mut orch = test_orchestrator_with_llm(llm);
         orch.router.register(Box::new(ApprovalTool));

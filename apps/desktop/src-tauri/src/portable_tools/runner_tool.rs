@@ -133,6 +133,27 @@ impl Tool for ExternalRunner {
 }
 
 #[cfg(test)]
+pub(crate) fn register_lab_tool(
+    router: &mut crate::agent::tool_router::ToolRouter,
+    cancelled: Arc<AtomicBool>,
+) -> (tempfile::TempDir, Portable) {
+    let path = std::env::var_os("NOAH_CPUZ_LAB").expect("The lab script must supply CPU-Z");
+    let (root, portable, catalog) = super::tests::test_case();
+    let image = fs::read(&path).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&image));
+    fs::write(root.path().join("Tools").join(CPU_Z_EXE), &image).unwrap();
+    catalog.approve_identity(CPU_Z_EXE, &digest, "lab").unwrap();
+    let digest = Box::leak(digest.into_boxed_str());
+    let qualified = Box::leak(Box::new([&*digest]));
+    router.register(Box::new(ExternalRunner {
+        catalog,
+        cancelled,
+        qualified,
+    }));
+    (root, portable)
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

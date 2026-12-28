@@ -80,4 +80,6 @@ $env:NOAH_CPUZ_LAB = $exe.FullName
 try {
     & $harness runner_tool::tests --include-ignored --nocapture
     if ($LASTEXITCODE -ne 0) { throw ('CPU-Z qualification exited with 0x{0:X8}.' -f $LASTEXITCODE) }
+    & $harness windows_portable_cpu_z_chat_runs_the_official_image --ignored --nocapture
+    if ($LASTEXITCODE -ne 0) { throw ('CPU-Z chat qualification exited with 0x{0:X8}.' -f $LASTEXITCODE) }
 } finally { Remove-Item Env:NOAH_CPUZ_LAB }
