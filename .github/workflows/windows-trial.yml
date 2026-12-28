@@ -36,7 +36,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @noah/desktop exec tsc --noEmit
-      - run: pnpm --filter @noah/desktop test src/components/SettingsPanel.test.tsx src/components/PortableTools.test.tsx src/lib/tauri-commands.test.ts src/i18n/index.test.ts
+      - run: pnpm --filter @noah/desktop test src/components/SettingsPanel.test.tsx src/components/ActionApproval.test.tsx src/components/PortableTools.test.tsx src/lib/tauri-commands.test.ts src/i18n/index.test.ts
       - name: Check diagnostic script without API calls
         shell: powershell
         run: |
@@ -45,34 +45,8 @@ jobs:
             throw 'The offline diagnostic plan did not contain the expected stages.'
           }
       - run: pnpm --filter @noah/desktop exec vite build
-      - name: Test portable privacy and import on native Windows
-        run: |
-          $messages = cargo test --locked --release --target x86_64-pc-windows-msvc -p noah-desktop --lib --features tauri/custom-protocol --no-run --message-format json
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to compile the native test harness.' }
-          $tests = $messages | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'noah_desktop_lib' -and $_.profile.test -and $_.executable }
-          if (@($tests).Count -ne 1) { throw 'Expected exactly one native test harness.' }
-          $fixture = Join-Path $env:RUNNER_TEMP "noah-tests-$($env:GITHUB_RUN_ID)"
-          New-Item -ItemType Directory -Path $fixture -Force | Out-Null
-          $harness = Join-Path $fixture 'noah-portable-tests.exe'
-          Copy-Item -LiteralPath $tests.executable -Destination $harness
-          # The Tauri application has this activation context. Cargo's lib test does not.
-          $manifest = Join-Path $fixture 'controls.manifest'
-          @'
-          <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
-            <dependency>
-              <dependentAssembly>
-                <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*" />
-              </dependentAssembly>
-            </dependency>
-          </assembly>
-          '@ | Set-Content -LiteralPath $manifest -Encoding ascii
-          $sdkBins = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/*/x64/mt.exe'
-          $mt = Get-ChildItem $sdkBins | Sort-Object FullName | Select-Object -Last 1
-          if (-not $mt) { throw 'Windows SDK manifest tool not found.' }
-          & $mt.FullName -nologo -manifest $manifest "-outputresource:$harness;#1"
-          if ($LASTEXITCODE -ne 0) { throw 'Failed to embed the Common Controls manifest.' }
-          & $harness 'portable_tools::tests'
-          if ($LASTEXITCODE -ne 0) { throw ('Native portable tests exited with 0x{0:X8}.' -f $LASTEXITCODE) }
+      - name: Test native catalog, process and credential handling
+        run: ./scripts/test-portable-runner.ps1
       - name: Build unsigned installer
         env:
           NOAH_BUILD_COMMIT: ${{ github.sha }}
