@@ -104,3 +104,22 @@ Rimangono rilevanti le prove fisiche su Windows 10 e 11 x64 e su USB NTFS
 ed exFAT, i requisiti dei driver delle singole utility e l'uso dei provider
 con chiavi reali. Lo ZIP contiene il runtime WebView2 Fixed Version.
 L'edizione installabile conserva l'installer WebView2 offline.
+
+### Prerelease `b43376c6dd68`
+
+Su Windows Server 2025 x64 sono passati nove test nativi con fixture e dati
+sintetici, 27 test frontend e un test separato della chat con Mistral Nano
+e Flash simulati. Il collaudo ha avviato entrambi i tipi di eseguibile,
+verificato la raccolta dei risultati e avviato lo ZIP estratto in un percorso
+con spazi e Unicode. Su Linux sono passati 275 test Rust, con due fallimenti
+già presenti in `test_builtin_playbooks_not_stale` e
+`test_reload_picks_up_new_playbooks`.
+
+Entrambi i pacchetti scaricati corrispondono ai checksum pubblicati. Gli
+eseguibili sono x64 e contengono il commit completo della build. Lo ZIP
+include WebView2 Fixed Version `159.0.4402.72`. L'installer NSIS contiene
+l'installer WebView2 offline. [Log Windows](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52369346108)
+
+[ZIP portatile](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-b43376c6dd68/Noah-Portable-Windows-x64.zip) ·
+[Installer offline](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-b43376c6dd68/Noah-Trial-Windows-x64-setup.exe) ·
+[Checksum SHA-256](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-b43376c6dd68/SHA256SUMS.txt)
