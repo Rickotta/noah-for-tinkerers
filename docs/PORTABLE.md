@@ -166,3 +166,63 @@ non abilita Windows Sandbox e non autorizza il runner in Noah.
 [ZIP portatile](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-a958106885b8/Noah-Portable-Windows-x64.zip) ·
 [Installer offline](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-a958106885b8/Noah-Trial-Windows-x64-setup.exe) ·
 [Checksum SHA-256](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-a958106885b8/SHA256SUMS.txt)
+
+## Runner LPAC in collaudo
+
+Il ramo contiene `external_tool_run`, con un profilo limitato al conteggio
+di core e thread tramite CPU-Z x64. La registrazione dello strumento in
+chat richiede l'impronta di una build effettivamente qualificata. Il
+catalogo già esistente fornisce il percorso e l'impronta dichiarata.
+Prima di ogni avvio Noah richiede una conferma separata e verifica i
+byte da copiare. Gli argomenti sono fissi.
+
+Il runner usa un AppContainer senza capacità, opt-out dalle autorizzazioni
+comuni degli AppContainer, processo inizialmente sospeso e Job Object con
+un solo processo. Controlla l'identità del token prima dell'avvio e usa
+un ambiente esplicito senza chiavi API. Una cartella temporanea su NTFS
+ospita l'eseguibile e un solo file di output scrivibile. Il parser locale
+estrae le sole metriche ammesse. Il codice non tenta un nuovo avvio con
+più privilegi quando l'isolamento fallisce.
+
+CrystalDiskInfo dichiara `RequireAdministrator` nel progetto ufficiale.
+La build ufficiale CPU-Z 3.02.1 provata in laboratorio dichiara
+`highestAvailable`. Questi manifest non dimostrano accesso a SMART o ai
+sensori sotto AppContainer. Gli altri adattatori restano nel flusso di
+importazione dei report. [Progetto CrystalDiskInfo](https://github.com/hiyohiyo/CrystalDiskInfo/blob/master/DiskInfo.vcxproj)
+
+### Riprodurre il collaudo
+
+Su un Windows 10 o 11 x64 di laboratorio, apri PowerShell da un checkout
+di `openai-integration`. Installa le dipendenze frontend e genera gli asset
+con `pnpm --filter @noah/desktop exec vite build`. Servono Rust MSVC,
+Visual Studio Build Tools e Windows SDK. Passa allo script il file
+portatile ufficiale `cpuz_x64.exe`, estratto senza installarlo.
+
+```powershell
+.\scripts\test-portable-runner.ps1 -CpuZExecutable 'D:\Tools\CPU-Z\cpuz_x64.exe'
+```
+
+Il probe crea foto, video, documenti, archivi ed email sintetici. Verifica
+lettura, scrittura, cancellazione, connessione loopback, avvio di figli e
+mancata eredità di una credenziale sintetica. Prova anche timeout e
+annullamento. I test della chat usano risposte simulate di Mistral Nano e
+Flash. Lo script non usa chiavi API, non installa CPU-Z e non modifica il
+programma di terzi. [Script di collaudo](https://github.com/Rickotta/noah-for-tinkerers/blob/openai-integration/scripts/test-portable-runner.ps1)
+
+### Esito sul runner Windows Server 2025 x64
+
+- I sette test nativi di catalogo e protezione dei percorsi sono passati.
+  Il processo sintetico LPAC è terminato con `0xC0000142` durante
+  l'inizializzazione, prima di eseguire le verifiche di privacy.
+- Il pacchetto ufficiale CPU-Z 3.02.1 corrispondeva al checksum dell'archivio
+  e l'eseguibile aveva una firma Authenticode valida. Nel tentativo
+  indipendente con lo stesso confinamento, `CreateProcessW` ha restituito
+  `623` (`ERROR_ILLEGAL_DLL_RELOCATION`). Non è stato acquisito un report.
+- Sono passati il controllo incrociato Windows x64, 14 test frontend mirati
+  e il test simulato della chat con Nano e Flash. Restano aperti il collaudo
+  del processo confinato su Windows client, l'esecuzione di una utility con
+  acquisizione del report e la prova dalla chiavetta con API reali.
+
+Il runner resta disabilitato nelle build distribuite. L'ultimo ZIP pubblico
+rimane quello del commit `a958106885b8`.
+[Log di qualificazione Windows](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52284242807)
