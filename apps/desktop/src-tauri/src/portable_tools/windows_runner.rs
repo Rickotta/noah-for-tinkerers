@@ -319,7 +319,12 @@ pub(super) fn copy_report(path: &Path, capture: &Path) -> Result<Vec<u8>> {
     Ok(content)
 }
 
-pub(super) fn file_version(path: &Path) -> Option<String> {
+pub(super) struct Metadata {
+    pub version: String,
+    pub description: Option<String>,
+}
+
+pub(super) fn file_metadata(path: &Path) -> Option<Metadata> {
     use windows_sys::Win32::Storage::FileSystem::{
         GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO,
     };
@@ -332,28 +337,59 @@ pub(super) fn file_version(path: &Path) -> Option<String> {
     let mut buffer = vec![0u32; (len as usize).div_ceil(size_of::<u32>())];
     check(unsafe { GetFileVersionInfoW(path.as_ptr(), 0, len, buffer.as_mut_ptr().cast()) })
         .ok()?;
-    let mut data = null_mut();
-    let mut size = 0;
-    check(unsafe {
-        VerQueryValueW(
-            buffer.as_ptr().cast(),
-            wide(r"\").as_ptr(),
-            &mut data,
-            &mut size,
-        )
-    })
-    .ok()?;
-    if data.is_null() || size < size_of::<VS_FIXEDFILEINFO>() as u32 {
+    let query = |key: &str| {
+        let mut data = null_mut();
+        let mut size = 0;
+        check(unsafe {
+            VerQueryValueW(
+                buffer.as_ptr().cast(),
+                wide(key).as_ptr(),
+                &mut data,
+                &mut size,
+            )
+        })
+        .ok()?;
+        (!data.is_null()).then_some((data, size as usize))
+    };
+    let (version, size) = query(r"")?;
+    if size < size_of::<VS_FIXEDFILEINFO>() {
         return None;
     }
-    let version = unsafe { data.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
-    Some(format!(
+    let version = unsafe { version.cast::<VS_FIXEDFILEINFO>().read_unaligned() };
+    let version = format!(
         "{}.{}.{}.{}",
         version.dwFileVersionMS >> 16,
         version.dwFileVersionMS & 65535,
         version.dwFileVersionLS >> 16,
         version.dwFileVersionLS & 65535
-    ))
+    );
+    let mut description = None;
+    if let Some((languages, bytes)) = query(r"\VarFileInfo\Translation") {
+        for index in 0..(bytes / 4).min(16) {
+            let item = unsafe { languages.cast::<u32>().add(index).read_unaligned() };
+            let key = format!(
+                r"\StringFileInfo\{:04x}{:04x}\FileDescription",
+                item & 65535,
+                item >> 16
+            );
+            if let Some((text, chars)) = query(&key) {
+                let text =
+                    unsafe { std::slice::from_raw_parts(text.cast::<u16>(), chars.min(240)) };
+                let content = String::from_utf16_lossy(text)
+                    .trim_matches(char::is_control)
+                    .trim()
+                    .to_owned();
+                if !content.is_empty() && !content.chars().any(char::is_control) {
+                    description = Some(content);
+                    break;
+                }
+            }
+        }
+    }
+    Some(Metadata {
+        version,
+        description,
+    })
 }
 
 #[cfg(test)]

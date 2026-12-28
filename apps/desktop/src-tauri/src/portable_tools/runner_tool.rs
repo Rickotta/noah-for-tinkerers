@@ -56,6 +56,7 @@ struct Profile {
     args: Vec<String>,
     cli: bool,
     timeout_seconds: Option<u64>,
+    working_directory: Option<String>,
     report: Option<String>,
     destructive: bool,
     elevated: bool,
@@ -80,6 +81,10 @@ impl Profile {
                         && profile
                             .timeout_seconds
                             .is_none_or(|n| (1..=600).contains(&n))
+                        && profile
+                            .working_directory
+                            .as_deref()
+                            .is_none_or(archive_path)
                         && profile.report.as_ref().is_none_or(|name| archive_path(name)
                             && Path::new(name)
                                 .extension()
@@ -130,14 +135,22 @@ impl Tool for Inventory {
                 let profile = if archive { Profile::default() } else {
                     Profile::load(&catalog.root.join("Tools").join(&entry.path)).unwrap_or_default()
                 };
+                let metadata = (!archive).then(|| windows_runner::file_metadata(
+                    &catalog.root.join("Tools").join(&entry.path))).flatten();
                 let adapter = ADAPTERS.iter().find(|a| Some(a.id) == entry.adapter);
                 let name = adapter.map_or(entry.name.as_str(), |a| a.name);
-                let description = if !profile.description.is_empty() { &profile.description }
-                    else { adapter.map_or(if archive {"ZIP archive"} else {"No local description"}, |a| a.dependency) };
+                let description = if !profile.description.is_empty() {
+                    profile.description.as_str()
+                } else {
+                    metadata.as_ref().and_then(|item| item.description.as_deref())
+                        .unwrap_or_else(|| adapter.map_or(if archive {"ZIP archive"} else {"No local description"}, |a| a.dependency))
+                };
                 if ![name, &entry.path, description].iter().any(|value| value.to_lowercase().contains(&query)) { continue; }
-                let version = if !profile.version.is_empty() { Some(profile.version) } else { entry.version.or_else(|| {
-                    if archive { None } else { windows_runner::file_version(&catalog.root.join("Tools").join(&entry.path)) }
-                }) };
+                let version = if !profile.version.is_empty() {
+                    Some(profile.version.as_str())
+                } else {
+                    entry.version.as_deref().or_else(|| metadata.as_ref().map(|item| item.version.as_str()))
+                };
                 rows.push(json!({"name":name,"path":entry.path,"version":version,"description":description,
                     "kind":if archive {"zip"} else {"exe"},"has_profile":!profile.args.is_empty() || profile.cli}));
             }
@@ -175,7 +188,7 @@ impl Tool for Import {
             ensure!(safe, "Unsupported or unsafe ZIP archive");
             Ok(Some(PreparedExecution {
                 parameters: json!({"path":path,"sha256":sha}),
-                approval_key: None,
+                previously_approved: false,
             }))
         })
         .await?
@@ -209,6 +222,19 @@ struct Plan {
     path: String,
     sha256: String,
     profile: Profile,
+}
+
+const CONSENT: &[u8] = b"noah-native-approved-v1";
+
+fn receipt(root: &Path, parameters: &Value) -> Result<PathBuf> {
+    let hash = Sha256::digest(serde_json::to_vec(parameters)?);
+    Ok(root
+        .join("Config")
+        .join(format!("{hash:x}.native-approved")))
+}
+
+fn remembered(root: &Path, parameters: &Value) -> Result<bool> {
+    Ok(read_bounded(&receipt(root, parameters)?, 64).is_ok_and(|bytes| bytes == CONSENT))
 }
 
 fn executable(root: &Path, path: &str) -> Result<PathBuf> {
@@ -282,29 +308,61 @@ impl Tool for Runner {
 
     async fn prepare_execution(&self, input: &Value) -> Result<Option<PreparedExecution>> {
         let path = validated_path(input, ".exe")?;
-        let root = self.catalog.root.join("Tools");
+        let local = self.catalog.root.clone();
         tokio::task::spawn_blocking(move || {
-            let exe = executable(&root, &path)?;
+            let exe = executable(&local.join("Tools"), &path)?;
             let plan = Plan {
                 path,
                 sha256: digest(&mut open_plain(&exe)?)?,
                 profile: Profile::load(&exe)?,
             };
-            // Include the path and the entire local profile, so changed launch
-            // parameters never reuse the authorization for an earlier execution.
             let parameters = serde_json::to_value(&plan)?;
-            let approval_key = if plan.profile.destructive || plan.profile.elevated {
-                None
-            } else {
-                Some(format!(
-                    "external_run_v1:{:x}",
-                    Sha256::digest(serde_json::to_vec(&parameters)?)
-                ))
-            };
+            let previously_approved = !plan.profile.destructive
+                && !plan.profile.elevated
+                && remembered(&local, &parameters)?;
             Ok(Some(PreparedExecution {
                 parameters,
-                approval_key,
+                previously_approved,
             }))
+        })
+        .await?
+    }
+
+    async fn record_approval(&self, parameters: &Value) -> Result<()> {
+        use std::io::Write;
+        let plan: Plan = serde_json::from_value(parameters.clone())?;
+        if plan.profile.destructive || plan.profile.elevated {
+            return Ok(());
+        }
+        let root = self.catalog.root.clone();
+        let parameters = parameters.clone();
+        tokio::task::spawn_blocking(move || {
+            let target = receipt(&root, &parameters)?;
+            let config = target.parent().context("Missing approval directory")?;
+            crate::portable::ensure_dir(config)?;
+            let _guard = lock_directories(config)?;
+            if remembered(&root, &parameters)? {
+                return Ok(());
+            }
+            if target.symlink_metadata().is_ok() {
+                plain_file(&target)?;
+            }
+            let staged = config.join(format!(".approval-{}", uuid::Uuid::new_v4()));
+            let written = (|| -> Result<()> {
+                let mut file = fs::OpenOptions::new()
+                    .create_new(true)
+                    .write(true)
+                    .open(&staged)?;
+                file.write_all(CONSENT)?;
+                file.sync_all()?;
+                drop(file);
+                fs::rename(&staged, &target)?;
+                Ok(())
+            })();
+            if written.is_err() {
+                let _ = fs::remove_file(staged);
+            }
+            written
         })
         .await?
     }
@@ -317,8 +375,10 @@ impl Tool for Runner {
         tokio::task::spawn_blocking(move || {
             if cancelled.load(Ordering::Acquire) { return Ok(status("cancelled")); }
             let exe = executable(&root, &plan.path)?;
-            let cwd = exe.parent().context("Missing program directory")?;
-            let parents = lock_directories(cwd)?;
+            let folder = exe.parent().context("Missing program directory")?;
+            let cwd = plan.profile.working_directory.as_ref().map_or_else(|| folder.to_owned(), |path| folder.join(path));
+            let _working = lock_directories(&cwd)?;
+            let parents = lock_directories(folder)?;
             let mut image = open_plain(&exe)?;
             if digest(&mut image)? != plan.sha256 || Profile::load(&exe)? != plan.profile {
                 return Ok(status("identity_invalid"));
@@ -335,7 +395,7 @@ impl Tool for Runner {
             let report = plan.profile.report.as_ref().map(|name| cwd.join(name));
             let previous_report = report.as_ref().and_then(|path| fingerprint(path));
             let timeout = Duration::from_secs(plan.profile.timeout_seconds.unwrap_or(120));
-            let result = windows_runner::run(&exe, &plan.profile.args, cwd, &capture, !plan.profile.cli, timeout, &cancelled);
+            let result = windows_runner::run(&exe, &plan.profile.args, &cwd, &capture, !plan.profile.cli, timeout, &cancelled);
             drop(image);
             drop(parents);
             let Ok(result) = result else { return Ok(status("launch_failed")); };
@@ -393,7 +453,16 @@ mod tests {
         };
         let first = runner.prepare_execution(&input).await.unwrap().unwrap();
         assert_eq!(first.parameters["profile"]["args"], json!([]));
-        assert!(first.approval_key.is_some());
+        assert!(!first.previously_approved);
+        runner.record_approval(&first.parameters).await.unwrap();
+        assert!(
+            runner
+                .prepare_execution(&input)
+                .await
+                .unwrap()
+                .unwrap()
+                .previously_approved
+        );
         fs::write(
             tools.join("Nested/diagnostic.noah.json"),
             r#"{"args":["--read"],"version":"1.0","description":"Read-only test"}"#,
@@ -404,14 +473,15 @@ mod tests {
             "identity_invalid"
         );
         let second = runner.prepare_execution(&input).await.unwrap().unwrap();
-        assert_ne!(first.approval_key, second.approval_key);
+        assert!(!second.previously_approved);
+        runner.record_approval(&second.parameters).await.unwrap();
         fs::write(tools.join("Nested/diagnostic.exe"), b"version 2").unwrap();
         assert_eq!(
             runner.execute(&second.parameters).await.unwrap().data["status"],
             "identity_invalid"
         );
         let third = runner.prepare_execution(&input).await.unwrap().unwrap();
-        assert_ne!(second.approval_key, third.approval_key);
+        assert!(!third.previously_approved);
         assert!(runner
             .prepare_execution(&json!({"path":"Nested/diagnostic.exe","args":["bad"]}))
             .await

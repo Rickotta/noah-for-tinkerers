@@ -7,7 +7,7 @@ use crate::types::{SafetyTier, ToolResult};
 /// A local operation resolved from model input before requesting consent.
 pub struct PreparedExecution {
     pub parameters: Value,
-    pub approval_key: Option<String>,
+    pub previously_approved: bool,
 }
 
 #[async_trait]
@@ -26,6 +26,10 @@ pub trait Tool: Send + Sync {
 
     async fn prepare_execution(&self, _input: &Value) -> Result<Option<PreparedExecution>> {
         Ok(None)
+    }
+
+    async fn record_approval(&self, _parameters: &Value) -> Result<()> {
+        Ok(())
     }
 
     async fn execute(&self, input: &Value) -> Result<ToolResult>;

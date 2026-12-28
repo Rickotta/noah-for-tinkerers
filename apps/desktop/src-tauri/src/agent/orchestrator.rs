@@ -963,15 +963,8 @@ impl Orchestrator {
             Ok(prepared) => prepared,
             Err(error) => return Ok(error.to_string()),
         };
-        let approved_key = prepared.as_ref().and_then(|execution| execution.approval_key.as_deref());
-        let previously_approved = if let Some(key) = approved_key {
-            let conn = db.lock().await;
-            journal::get_setting(&conn, key)?.as_deref() == Some("approved")
-        } else {
-            false
-        };
-        let mut tier = if prepared.is_some() {
-            if previously_approved { SafetyTier::SafeAction } else { SafetyTier::NeedsApproval }
+        let mut tier = if let Some(plan) = &prepared {
+            if plan.previously_approved { SafetyTier::SafeAction } else { SafetyTier::NeedsApproval }
         } else {
             tool.safety_tier_for_input(tool_input)
         };
@@ -1073,12 +1066,17 @@ impl Orchestrator {
                         "input": tool_input,
                     }),
                 );
+                if prepared.is_some() {
+                    let conn = db.lock().await;
+                    journal::save_llm_trace(&conn, session_id,
+                        &json!({"local_operation":tool_name}).to_string(),
+                        &json!({"status":"denied"}).to_string())?;
+                }
                 return Ok("Action denied by user.".to_string());
             }
 
-            if let Some(key) = approved_key {
-                let conn = db.lock().await;
-                journal::set_setting(&conn, key, "approved")?;
+            if let Some(plan) = &prepared {
+                tool.record_approval(&plan.parameters).await?;
             }
 
             // Approval granted — record it. Closes the telemetry blind spot
