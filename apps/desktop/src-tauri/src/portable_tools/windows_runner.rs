@@ -378,30 +378,60 @@ fn verify_token(process: HANDLE) -> Result<()> {
         "Cannot inspect diagnostic process token",
     )?;
     let token = handle(raw, "Cannot retain diagnostic process token")?;
-    for (class, expected) in [
-        (TokenIsAppContainer, true),
-        (TokenIsLessPrivilegedAppContainer, true),
-        (TokenCapabilities, false),
+    for (class, label) in [
+        (TokenIsAppContainer, "Cannot verify AppContainer membership"),
+        (
+            TokenIsLessPrivilegedAppContainer,
+            "Cannot verify least-privileged AppContainer membership",
+        ),
     ] {
-        let mut value = [0u32; 4];
+        let mut flag = 0u32;
         let mut length = 0;
         check(
             unsafe {
                 GetTokenInformation(
                     token.as_raw_handle(),
                     class,
-                    value.as_mut_ptr().cast(),
-                    size_of_val(&value) as u32,
+                    (&mut flag as *mut u32).cast(),
+                    size_of_val(&flag) as u32,
                     &mut length,
                 )
             },
-            "Cannot verify diagnostic process isolation",
+            label,
         )?;
-        ensure!(
-            (value[0] != 0) == expected,
-            "Unexpected diagnostic process privileges"
+        ensure!(length == size_of::<u32>() as u32 && flag != 0, "{label}");
+    }
+    let mut length = 0;
+    unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenCapabilities,
+            null_mut(),
+            0,
+            &mut length,
         );
     }
+    ensure!(
+        (4..=4096).contains(&length),
+        "Cannot determine diagnostic token capabilities"
+    );
+    let mut capabilities = vec![0usize; (length as usize).div_ceil(size_of::<usize>())];
+    check(
+        unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenCapabilities,
+                capabilities.as_mut_ptr().cast(),
+                length,
+                &mut length,
+            )
+        },
+        "Cannot verify diagnostic token capabilities",
+    )?;
+    ensure!(
+        capabilities[0] as u32 == 0,
+        "The diagnostic token has capabilities"
+    );
     Ok(())
 }
 
