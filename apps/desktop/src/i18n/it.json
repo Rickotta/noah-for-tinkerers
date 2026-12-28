@@ -291,6 +291,8 @@
   "approval": {
     "externalDiagnosticReason": "Autorizzi Noah ad avviare questo programma diagnostico su Windows?",
     "externalProfileReason": "Salvare questa bozza inattiva del profilo diagnostico? Verificala prima di attivarla.",
+    "externalActivateReason": "Attivare il profilo diagnostico per questo eseguibile? Ogni avvio richiederà conferma.",
+    "diagnosticReport": "File del report: {path}",
     "externalImportReason": "Autorizzi Noah a estrarre questo archivio in Tools?",
     "elevatedDiagnostic": "Il profilo richiede i privilegi di amministratore.",
     "destructiveDiagnostic": "Il profilo può modificare o cancellare dati.",

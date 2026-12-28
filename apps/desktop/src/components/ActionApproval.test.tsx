@@ -50,3 +50,24 @@ it("requires approval to save a documented profile draft", () => {
   expect(screen.getByText('["--report"]')).toBeTruthy();
   expect(invoke).not.toHaveBeenCalled();
 });
+
+
+it("does not auto-approve profile activation and shows its reviewed settings", async () => {
+  useSessionStore.setState({
+    autoConfirm: true,
+    pendingApproval: {
+      approval_id: "activate-diagnostic-profile",
+      tool_name: "external_tool_activate_profile",
+      description: "",
+      reason: "",
+      parameters: { path: "Vendor/tool.exe", profile: { args: ["--report"], approved_sha256: "abc", report: "sample.json" } },
+    },
+  });
+  render(<ActionApproval />);
+  expect(screen.getByText("SHA-256 abc")).toBeTruthy();
+  expect(screen.getByText("Report file: sample.json")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Approve all" })).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
+  await waitFor(() => expect(invoke).toHaveBeenCalledWith("approve_action", { approvalId: "activate-diagnostic-profile" }));
+});

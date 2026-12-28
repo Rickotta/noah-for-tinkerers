@@ -301,6 +301,8 @@
   "approval": {
     "externalDiagnosticReason": "Allow Noah to launch this diagnostic program on Windows?",
     "externalProfileReason": "Save this inactive diagnostic profile draft? Review it before activating it.",
+    "externalActivateReason": "Activate this diagnostic profile for the reviewed executable? Each run will require confirmation.",
+    "diagnosticReport": "Report file: {path}",
     "externalImportReason": "Allow Noah to extract this archive into Tools?",
     "elevatedDiagnostic": "This profile requests administrator permissions.",
     "destructiveDiagnostic": "This profile can change or delete data.",

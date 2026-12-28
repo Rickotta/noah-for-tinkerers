@@ -6,11 +6,18 @@ import * as commands from "../lib/tauri-commands";
 import type { ApprovalRequest } from "../lib/tauri-commands";
 import { useLocale } from "../i18n";
 
+const manualApprovalReasons: Partial<Record<string, string>> = {
+  external_tool_run: "approval.externalDiagnosticReason",
+  external_tool_import: "approval.externalImportReason",
+  external_tool_propose_profile: "approval.externalProfileReason",
+  external_tool_activate_profile: "approval.externalActivateReason",
+};
+
 export function ActionApproval() {
   const { t } = useLocale();
   const pendingApproval = useSessionStore((s) => s.pendingApproval);
-  const needsManualApproval = pendingApproval?.tool_name === "external_tool_run" || pendingApproval?.tool_name === "external_tool_import"
-    || pendingApproval?.tool_name === "external_tool_propose_profile";
+  const manualReason = pendingApproval && manualApprovalReasons[pendingApproval.tool_name];
+  const needsManualApproval = Boolean(manualReason);
   const setPendingApproval = useSessionStore((s) => s.setPendingApproval);
   const autoConfirm = useSessionStore((s) => s.autoConfirm);
   const setAutoConfirm = useSessionStore((s) => s.setAutoConfirm);
@@ -109,16 +116,19 @@ export function ActionApproval() {
   // Don't show modal when auto-approving
   if (!pendingApproval || (autoConfirm && !needsManualApproval)) return null;
 
-  const reason = needsManualApproval
-    ? t(pendingApproval.tool_name === "external_tool_import"
-      ? "approval.externalImportReason"
-      : pendingApproval.tool_name === "external_tool_propose_profile"
-        ? "approval.externalProfileReason"
-        : "approval.externalDiagnosticReason")
+  const reason = manualReason
+    ? t(manualReason)
     : pendingApproval.reason || t("approval.defaultReason");
 
   const parameters = pendingApproval.parameters;
-  const profile = parameters.profile as { args?: unknown; elevated?: boolean; destructive?: boolean } | undefined;
+  const profile = parameters.profile as {
+    args?: unknown;
+    elevated?: boolean;
+    destructive?: boolean;
+    approved_sha256?: string;
+    report?: string;
+  } | undefined;
+  const hash = parameters.sha256 ?? profile?.approved_sha256;
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-bg-overlay backdrop-blur-sm animate-fade-in">
@@ -157,8 +167,9 @@ export function ActionApproval() {
           {needsManualApproval && typeof parameters.path === "string" && (
             <div className="mt-2 text-caption break-all">
               <code>{parameters.path}</code>
-              {typeof parameters.sha256 === "string" && <div><code>SHA-256 {parameters.sha256}</code></div>}
+              {typeof hash === "string" && <div><code>SHA-256 {hash}</code></div>}
               {Array.isArray(profile?.args) && profile.args.length > 0 && <div><code>{JSON.stringify(profile.args)}</code></div>}
+              {profile?.report && <p>{t("approval.diagnosticReport", { path: profile.report })}</p>}
               {profile?.elevated && <p>{t("approval.elevatedDiagnostic")}</p>}
               {profile?.destructive && <p>{t("approval.destructiveDiagnostic")}</p>}
             </div>
