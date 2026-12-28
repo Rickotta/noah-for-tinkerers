@@ -145,3 +145,22 @@ l'installer WebView2 offline. [Log Windows](https://github.com/Rickotta/noah-for
 [ZIP portatile](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-b43376c6dd68/Noah-Portable-Windows-x64.zip) ·
 [Installer offline](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-b43376c6dd68/Noah-Trial-Windows-x64-setup.exe) ·
 [Checksum SHA-256](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-b43376c6dd68/SHA256SUMS.txt)
+
+### Prerelease `80de16f97823`
+
+Su Windows Server 2025 x64 sono passati 14 test nativi con fixture e dati
+sintetici, 28 test frontend e un test separato della chat con Nano e Flash
+simulati. La verifica UAC ha respinto una richiesta alterata e ha eseguito
+la fixture tramite `ShellExecuteExW` con verbo `runas`, catturando i
+risultati senza passare la credenziale sintetica al programma. Il runner
+partiva da un token amministrativo. Il prompt interattivo su un client
+con account standard resta da collaudare.
+
+Lo ZIP estratto si è avviato da un percorso con spazi e Unicode. Entrambi
+i file scaricati corrispondono ai checksum SHA-256 pubblicati e incorporano
+il commit atteso. Su Linux sono passati 277 test Rust, con i due fallimenti
+preesistenti nei playbook. [Log Windows](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52379535030)
+
+[ZIP portatile](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-80de16f97823/Noah-Portable-Windows-x64.zip) ·
+[Installer offline](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-80de16f97823/Noah-Trial-Windows-x64-setup.exe) ·
+[Checksum SHA-256](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-80de16f97823/SHA256SUMS.txt)
