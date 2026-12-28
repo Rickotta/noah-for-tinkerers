@@ -5,7 +5,7 @@ param(
     [switch]$AllowPrompt
 )
 $ErrorActionPreference = 'Stop'
-$app = (Resolve-Path -LiteralPath $Application).Path
+$built = (Resolve-Path -LiteralPath $Application).Path
 $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
 $elevated = [Security.Principal.WindowsPrincipal]::new($identity).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $root = Join-Path $env:TEMP ("NoahUacTest-" + [guid]::NewGuid().ToString('N'))
@@ -13,6 +13,10 @@ $tools = Join-Path $root 'Tools'
 $capture = Join-Path $root 'Results'
 New-Item -ItemType Directory -Path $tools,$capture | Out-Null
 try {
+    # Cargo can hard-link binaries in target/. Test the same standalone
+    # shape distributed by NSIS and the portable ZIP.
+    $app = Join-Path $root 'Noah.exe'
+    Copy-Item -LiteralPath $built -Destination $app
     $exe = Join-Path $tools 'probe.exe'
     Copy-Item -LiteralPath (Join-Path $Fixture 'probe.exe') -Destination $exe
     $profile = @{
@@ -57,7 +61,11 @@ try {
     $process = [Diagnostics.Process]::Start($start)
     try {
         if (!$process.WaitForExit(60000)) { throw 'Elevation round trip timed out.' }
-        $outcome = Get-Content -LiteralPath (Join-Path $capture '.uac-result.json') -Raw | ConvertFrom-Json
+        $resultFile = Join-Path $capture '.uac-result.json'
+        if (!(Test-Path -LiteralPath $resultFile)) {
+            throw ('No UAC result was written. Prompt helper exit code: ' + $process.ExitCode)
+        }
+        $outcome = Get-Content -LiteralPath $resultFile -Raw | ConvertFrom-Json
         if (!$outcome.launched -or $outcome.status -ne 'nonzero_exit' -or $outcome.exit_code -ne 7) {
             throw ('Unexpected elevation result: ' + ($outcome | ConvertTo-Json -Compress))
         }

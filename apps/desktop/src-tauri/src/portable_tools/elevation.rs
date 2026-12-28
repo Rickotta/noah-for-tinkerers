@@ -21,8 +21,8 @@ use windows_sys::Win32::{
         CoInitializeEx, CoUninitialize, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
     },
     System::Threading::{
-        GetCurrentProcess, GetProcessTimes, OpenProcess, WaitForSingleObject, CREATE_NO_WINDOW,
-        PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+        GetCurrentProcess, GetExitCodeProcess, GetProcessTimes, OpenProcess, WaitForSingleObject,
+        CREATE_NO_WINDOW, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
     },
     UI::Shell::{
         ShellExecuteExW, SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SEE_MASK_NOCLOSEPROCESS,
@@ -173,13 +173,14 @@ pub(super) fn launch(
     }))
 }
 
-fn prompt(path: &Path, digest: &str) -> Result<()> {
+fn prompt(path: &Path, digest: &str) -> Result<i32> {
     let request = load(path, digest)?;
     let parent = owner(&request)?;
     let capture = path.parent().context("Missing diagnostic capture")?;
     let _capture = lock_directories(capture)?;
     if !still_running(&parent) || capture.join(CANCEL).exists() {
-        return persist(capture, &Outcome::not_launched("cancelled"));
+        persist(capture, &Outcome::not_launched("cancelled"))?;
+        return Ok(0);
     }
     let mut args = Vec::new();
     quote(OsStr::new(WORKER), &mut args);
@@ -220,7 +221,8 @@ fn prompt(path: &Path, digest: &str) -> Result<()> {
         } else {
             "elevation_failed"
         };
-        return persist(capture, &Outcome::not_launched(status));
+        persist(capture, &Outcome::not_launched(status))?;
+        return Ok(0);
     }
     let child = handle(options.hProcess)?;
     loop {
@@ -228,7 +230,11 @@ fn prompt(path: &Path, digest: &str) -> Result<()> {
             let _ = write_new(&capture.join(CANCEL), b"cancel");
         }
         match unsafe { WaitForSingleObject(child.as_raw_handle(), 100) } {
-            WAIT_OBJECT_0 => return Ok(()),
+            WAIT_OBJECT_0 => {
+                let mut code = 0;
+                check(unsafe { GetExitCodeProcess(child.as_raw_handle(), &mut code) })?;
+                return Ok(if code == 0 { 0 } else { 10 });
+            }
             WAIT_TIMEOUT => continue,
             _ => anyhow::bail!("Cannot wait for the elevated diagnostic"),
         }
@@ -267,8 +273,8 @@ pub(crate) fn entry() -> Option<i32> {
         if mode == PROMPT {
             prompt(&path, &digest)
         } else {
-            worker(&path, &digest)
+            worker(&path, &digest).map(|()| 0)
         }
     })();
-    Some(if result.is_ok() { 0 } else { 1 })
+    Some(result.unwrap_or(1))
 }
