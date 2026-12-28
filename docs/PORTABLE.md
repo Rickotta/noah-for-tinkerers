@@ -35,6 +35,11 @@ Usa **Importa ZIP** o chiedi a Noah di importare l'archivio. Dopo conferma
 Noah ricontrolla SHA-256, percorsi, collegamenti, nomi riservati e dimensioni
 prima di estrarre sotto `Tools/Imported`. L'importazione lascia gli EXE
 senza autorizzazione di esecuzione. Il catalogo non scarica programmi.
+I limiti si configurano in `Config/zip-limits.json`. Le chiavi
+`compressed_mib` ed `expanded_mib` valgono 64 e 512 per impostazione
+predefinita. Il massimo impostabile è rispettivamente 256 e 2048 MiB.
+Restano attivi i limiti di sicurezza su voci e rapporto di espansione.
+
 
 Chiedi a Noah di scegliere un programma per una diagnosi oppure indica
 il suo nome. L'AI può leggere nome, percorso relativo, descrizione e versione
@@ -66,30 +71,44 @@ argomenti da adattare alla documentazione ufficiale del programma.
 Ometti `args` se la documentazione non specifica una CLI. `cli: false`
 lascia disponibile l'interfaccia grafica. Il campo facoltativo
 `working_directory` indica una sottocartella dell'EXE. `report` indica un file TXT,
-CSV, JSON o HTML relativo alla directory di lavoro. Noah acquisisce il report
-se è nuovo o è cambiato durante l'esecuzione. Il timer predefinito è di
-120 secondi e può essere configurato da 1 a 600. I profili elevati o
+CSV, JSON, XML o HTML relativo alla directory di lavoro. Noah acquisisce il report
+se è nuovo o è cambiato durante l'esecuzione. Per le CLI il timer predefinito è di 120 secondi. Le GUI attendono
+la chiusura del gruppo di processi. Imposta `timeout_seconds` da 1 a
+86400 per un limite esplicito, oppure 0 per attendere senza una scadenza. I profili elevati o
 distruttivi richiedono conferma ogni volta.
+
+Noah può consultare documenti TXT e Markdown inclusi nella cartella
+dell'utility. Dalla chat può salvare, dopo conferma, una bozza
+`Nome.noah-proposal.json` con i flag letterali trovati nel documento.
+La bozza è inattiva. Per attivarla, verifica le opzioni e gli eventuali
+valori richiesti, poi salvala come `Nome.noah.json`.
 
 ### UAC, risultati e limiti
 
-Noah usa `CreateProcessW` con un ambiente separato che esclude le variabili
-del processo chiamante. Il normale avvio non richiede privilegi da
-amministratore. Se Windows restituisce `740`, Noah segnala che l'utility
-richiede elevazione. Per un profilo elevato, il tecnico deve avviare Noah
-come amministratore tramite il normale prompt UAC di Windows e confermare
-l'operazione. Le esecuzioni ordinarie richiedono un token standard anche
-quando Noah è stato avviato come amministratore.
+Per un profilo con `elevated: true`, Noah chiede una conferma separata
+e apre il prompt UAC di Windows tramite un helper dedicato. L'app
+principale resta aperta e prosegue con il token in uso. Il programma
+elevato riceve lo stesso ambiente esplicito senza chiavi API e resta
+nel Job Object dell'helper. Se un programma senza profilo elevato
+restituisce l'errore Windows 740, Noah segnala la necessità di un
+profilo esplicito. Un rifiuto del prompt interrompe l'avvio.
 
-Il Job Object contiene il processo e i suoi figli per timeout e annullamento.
 Stdout, stderr e il report acquisito restano in
-`Reports/diagnostic-<id>/`. Il codice di uscita, lo stato e le metriche
-riconosciute possono arrivare al provider. L'output grezzo resta locale.
-L'HTML è conservato come dati e non viene eseguito. L'esecuzione è nativa
-e l'utility può accedere ai file, ai dispositivi e alla rete con i diritti
-del suo account. L'approvazione copre l'EXE e il profilo e non certifica
-DLL o altre dipendenze caricate dal programma. Usa pacchetti di provenienza
-verificata.
+`Reports/diagnostic-<id>/`. Il troncamento dell'output non termina il
+processo. Noah aspetta i figli del launcher, anche se il primo EXE
+termina prima. Timeout e annullamento chiudono il Job Object.
+
+Noah analizza localmente TXT, CSV, JSON, XML e HTML. I report vengono
+letti come dati. L'analisi generica invia al provider il formato, le
+dimensioni, il conteggio delle osservazioni e le sole metriche tipizzate
+riconosciute. Il risultato distingue l'avvio, l'esito del processo,
+l'acquisizione e la diagnosi. Un codice di uscita pari a zero non implica
+una diagnosi riuscita.
+
+Le utility native possono accedere ai file, ai dispositivi e alla rete
+con i diritti del loro account. L'approvazione copre l'EXE e il profilo.
+Usa pacchetti di provenienza verificata e rivedi i parametri prima di
+abilitare un nuovo profilo.
 
 ### Collaudo
 
@@ -99,6 +118,9 @@ processi figli e ambiente senza credenziali. Richiede Rust MSVC, Visual
 Studio Build Tools, Windows SDK e gli asset frontend. La prova UAC per
 `ERROR_ELEVATION_REQUIRED` avviene quando il test parte con token standard.
 Il workflow di prerelease esegue questi test prima di creare i pacchetti.
+Il test aggiuntivo `scripts/test-diagnostic-uac.ps1` verifica il passaggio
+via `runas` sulla build compilata. Da un account standard, usa
+`-AllowPrompt` per provare interattivamente consenso e annullamento.
 
 Rimangono rilevanti le prove fisiche su Windows 10 e 11 x64 e su USB NTFS
 ed exFAT, i requisiti dei driver delle singole utility e l'uso dei provider
