@@ -25,16 +25,8 @@ Usa `win_cancel_print_jobs` per annullare tutti i processi in attesa.
 Un solo processo bloccato impedisce a quelli successivi di partire. Svuotare la coda e ristampare è il rimedio più rapido.
 
 ### 2. Riavvia lo spooler di stampa
-Usa `win_restart_spooler` per riavviare il servizio Spooler di stampa di Windows.
-Il riavvio azzera lo stato del servizio e ripristina le connessioni. Lo spooler spesso si blocca dopo alcuni processi non riusciti.
-
-Se `win_restart_spooler` non riesce, prova manualmente con `shell_run`:
-```
-net stop spooler
-del /Q /F %systemroot%\System32\spool\PRINTERS\*
-net start spooler
-```
-La procedura rimuove anche eventuali file di spool danneggiati.
+Leggi lo stato con `win_spooler_status`. Se il servizio è fermo, valuta se avviarlo in base al sintomo. Se è in esecuzione, lo stato del servizio da solo non identifica una coda bloccata.
+Chiedi conferma prima di usare `win_restart_spooler`. Il riavvio può interrompere le stampe in corso. Controlla di nuovo con `win_spooler_status` e chiedi all’utente di riprovare a stampare. Se l’operazione è negata, non confermata o fallisce, comunica l’esito e continua con controlli in sola lettura.
 
 ### 3. Controlla la connessione della stampante
 Il tipo di stampante compare in `win_printer_list`:
@@ -48,9 +40,9 @@ Se Windows segnala che il driver non è disponibile:
 - Aggiungila di nuovo da Impostazioni → Aggiungi stampante. Lascia che Windows la cerchi oppure inserisci manualmente l'indirizzo IP.
 - Spesso il driver corretto è disponibile su Windows Update. Altrimenti scaricalo dal sito del produttore.
 
-> I passaggi 1 e 2 risolvono circa l'80% dei problemi di stampa su Windows. La causa più comune è un processo bloccato che ha mandato in errore lo spooler.
 
 ## Avvertenze
+- Non sono disponibili misure della percentuale di successo per questa procedura.
 - **La stampante è accesa ma risulta offline:** fai clic con il pulsante destro sulla stampante in Impostazioni → Stampanti e scanner → apri la coda di stampa → menu Stampante → disattiva «Usa stampante offline». Windows a volte attiva questa opzione dopo un processo non riuscito.
 - **Stampanti duplicate dopo Windows Update:** Windows a volte crea delle copie. Rimuovi i duplicati in Impostazioni → Stampanti e scanner.
 - **Accesso negato a una stampante condivisa:** le credenziali potrebbero essere cambiate. Usa `shell_run` con `net use \\printserver\sharename /delete`, poi riconnettiti.
@@ -67,6 +59,7 @@ Se Windows segnala che il driver non è disponibile:
 - `win_printer_list` — elenca le stampanti configurate
 - `win_print_queue` — controlla i processi in attesa
 - `win_cancel_print_jobs` — annulla i processi bloccati
+- `win_spooler_status` — legge lo stato del servizio
 - `win_restart_spooler` — riavvia lo spooler
 - `win_ping` — verifica la connessione di rete alla stampante
 - `shell_run` — esegue i comandi di pulizia manuale dello spooler

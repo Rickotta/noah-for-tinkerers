@@ -1578,17 +1578,16 @@ mod tests {
         }
     }
 
-    /// Every diagnostic playbook should claim a success rate.
+    /// Discuss effectiveness without inventing a rate when outcomes were not measured.
     #[test]
-    fn test_builtin_playbooks_claim_success_rate() {
+    fn test_builtin_playbooks_document_effectiveness() {
         for (filename, content) in &bundled_flat() {
             if is_procedural(content) {
                 continue;
             }
             assert!(
-                content.contains('%'),
-                "Playbook {} never mentions a success rate (e.g. '~80%'). \
-                 State how often the standard fix path resolves the issue.",
+                content.contains('%') || content.contains("No measured success rate is available"),
+                "Playbook {} should report measured effectiveness or that it is unavailable.",
                 filename
             );
         }

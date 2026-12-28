@@ -25,16 +25,8 @@ Run `win_cancel_print_jobs` to clear all pending jobs.
 A single stuck job blocks everything behind it. Clearing the queue and reprinting is the fastest fix.
 
 ### 2. Restart the Print Spooler
-Run `win_restart_spooler` to restart the Windows Print Spooler service.
-This clears the spooler state and re-establishes connections. The Print Spooler often gets stuck after a few failed jobs — restarting fixes this.
-
-If `win_restart_spooler` fails, try manually via `shell_run`:
-```
-net stop spooler
-del /Q /F %systemroot%\System32\spool\PRINTERS\*
-net start spooler
-```
-This also clears any corrupted spool files.
+Read `win_spooler_status`. If the service is stopped, check whether starting it is appropriate for the reported symptom. If it is running, service state alone is insufficient to identify a stuck queue.
+Ask before using `win_restart_spooler`. Restarting can interrupt active print jobs. Check `win_spooler_status` again, then ask the user to retry printing. If the operation is denied, unconfirmed or fails, report that state and continue with read-only checks.
 
 ### 3. Check printer connectivity
 Based on printer type (visible in `win_printer_list`):
@@ -48,16 +40,16 @@ If the printer shows "Driver is unavailable":
 - Re-add: Settings → Add a printer → let Windows search, or add manually by IP.
 - Windows Update often has the right driver. If not, download from the manufacturer's website.
 
-> Steps 1-2 fix ~80% of Windows print issues. The most common cause is a stuck job that crashed the spooler.
 
 ## Caveats
+- No measured success rate is available for this procedure.
 - **"Printer offline" but it's on** → right-click the printer in Settings → Printers & scanners → open print queue → Printer menu → uncheck "Use Printer Offline." Windows sometimes flips this flag after a failed job.
 - **Duplicate printers after Windows Update** → Windows sometimes creates copies. Remove the duplicates in Settings → Printers & scanners.
 - **"Access denied" printing to a shared printer** → credentials may have changed. Run `shell_run` with `net use \\printserver\sharename /delete` then reconnect.
 - **Print to PDF missing** → run `shell_run` with `powershell -Command "Enable-WindowsOptionalFeature -Online -FeatureName 'Printing-PrintToPDFServices-Features'"`.
 
 ## Key signals
-- **"It printed fine yesterday"** → stuck job. Steps 1-2 will fix it.
+- **"It printed fine yesterday"** → check the queue and service state before choosing a repair.
 - **"Printer shows offline"** → check power and network, then uncheck "Use Printer Offline" (see caveats).
 - **"Prints from other computers but not mine"** → driver issue on this PC. Step 4.
 - **"Everything prints garbled or blank"** → driver mismatch. Remove and re-add with correct driver (step 4).
@@ -67,6 +59,7 @@ If the printer shows "Driver is unavailable":
 - `win_printer_list` — list configured printers
 - `win_print_queue` — check pending jobs
 - `win_cancel_print_jobs` — clear all stuck jobs
+- `win_spooler_status` — read service state
 - `win_restart_spooler` — restart the Print Spooler service
 - `win_ping` — test network printer connectivity
 - `shell_run` — manual spooler cleanup commands

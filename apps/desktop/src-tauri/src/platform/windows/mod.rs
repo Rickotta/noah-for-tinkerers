@@ -3,6 +3,7 @@ pub mod diagnostics;
 pub mod network;
 pub mod performance;
 pub mod printer;
+mod services;
 
 use crate::agent::tool_router::ToolRouter;
 use std::os::windows::process::CommandExt;
@@ -36,7 +37,7 @@ pub fn register_tools(router: &mut ToolRouter) {
     router.register(Box::new(printer::WinPrinterList));
     router.register(Box::new(printer::WinPrintQueue));
     router.register(Box::new(printer::WinCancelPrintJobs));
-    router.register(Box::new(printer::WinRestartSpooler));
+    register_spooler_tools(router);
 
     // Performance tools
     router.register(Box::new(performance::WinSystemInfo));
@@ -62,4 +63,10 @@ pub fn register_tools(router: &mut ToolRouter) {
     router.register(Box::new(diagnostics::WinStartupPrograms));
     router.register(Box::new(diagnostics::WinServiceList));
     router.register(Box::new(diagnostics::WinRestartService));
+}
+
+
+pub(crate) fn register_spooler_tools(router: &mut ToolRouter) {
+    router.register(Box::new(services::SpoolerStatus));
+    router.register(Box::new(services::RestartSpooler));
 }

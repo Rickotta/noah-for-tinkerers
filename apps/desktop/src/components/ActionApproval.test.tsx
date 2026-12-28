@@ -71,3 +71,20 @@ it("does not auto-approve profile activation and shows its reviewed settings", a
   fireEvent.click(screen.getByRole("button", { name: "Go ahead" }));
   await waitFor(() => expect(invoke).toHaveBeenCalledWith("approve_action", { approvalId: "activate-diagnostic-profile" }));
 });
+
+it("requires a separate confirmation before changing the Print Spooler", () => {
+  useSessionStore.setState({
+    autoConfirm: true,
+    pendingApproval: {
+      approval_id: "restart-spooler",
+      tool_name: "win_restart_spooler",
+      description: "",
+      reason: "",
+      parameters: { operation: "restart", observed_state: "running" },
+    },
+  });
+  render(<ActionApproval />);
+  expect(screen.getByText("Action: restart the running service.")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Approve all" })).toBeNull();
+  expect(invoke).not.toHaveBeenCalled();
+});

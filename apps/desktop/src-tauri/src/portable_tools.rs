@@ -924,6 +924,8 @@ pub fn register(
     catalog: std::sync::Arc<Catalog>,
 ) {
     router.register(Box::new(PortableHealth));
+    #[cfg(windows)]
+    crate::platform::windows::register_spooler_tools(router);
     router.register(Box::new(ExternalReports {
         directory: portable.directory().join("Reports"),
         catalog,

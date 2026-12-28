@@ -11,6 +11,7 @@ const manualApprovalReasons: Partial<Record<string, string>> = {
   external_tool_import: "approval.externalImportReason",
   external_tool_propose_profile: "approval.externalProfileReason",
   external_tool_activate_profile: "approval.externalActivateReason",
+  win_restart_spooler: "approval.restartSpoolerReason",
 };
 
 export function ActionApproval() {
@@ -164,6 +165,9 @@ export function ActionApproval() {
           <p className="text-sm text-text-primary leading-relaxed">
             {reason}
           </p>
+          {pendingApproval.tool_name === "win_restart_spooler" && (
+            <p className="mt-2 text-caption">{t(parameters.operation === "start" ? "approval.spoolerStart" : "approval.spoolerRestart")}</p>
+          )}
           {needsManualApproval && typeof parameters.path === "string" && (
             <div className="mt-2 text-caption break-all">
               <code>{parameters.path}</code>

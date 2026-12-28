@@ -1369,7 +1369,7 @@ const TOOL_NAMES_WITH_I18N = new Set([
   "win_disk_usage", "win_printer_list", "win_print_queue", "win_app_list",
   "win_app_logs", "win_app_data_ls", "win_read_file", "win_read_log",
   "win_kill_process", "win_clear_caches", "win_clear_app_cache",
-  "win_restart_spooler", "win_cancel_print_jobs", "win_move_file",
+  "win_spooler_status", "win_restart_spooler", "win_cancel_print_jobs", "win_move_file",
   "win_startup_programs", "win_service_list", "win_restart_service",
   "linux_network_info", "linux_ping", "linux_dns_check", "linux_http_check",
   "linux_flush_dns", "linux_system_info", "linux_system_summary",

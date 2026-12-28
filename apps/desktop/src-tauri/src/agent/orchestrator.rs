@@ -1092,14 +1092,16 @@ impl Orchestrator {
         // report contents, and untrusted error strings are excluded.
         let execution_input = prepared.as_ref().map_or(tool_input, |plan| &plan.parameters);
         let result = tool.execute_in_session(execution_input, session_id).await;
-        if matches!(tool_name, "external_tool_run" | "external_tool_import" | "external_tool_propose_profile" | "external_tool_activate_profile" | "external_tool_job")
+        if matches!(tool_name, "external_tool_run" | "external_tool_import" | "external_tool_propose_profile" | "external_tool_activate_profile" | "external_tool_job" | "win_spooler_status" | "win_restart_spooler")
             || (self.portable && matches!(tool_name, "portable_health" | "external_tool_results")) {
             let status = match &result {
                 Ok(result) => result.data["status"].as_str().filter(|status| matches!(*status,
                     "manual_report" | "report_unavailable" | "detected_manual_only" | "unsupported_program"
                     | "elevation_required" | "elevation_failed" | "elevation_denied" | "standard_token_required"
                     | "cancelled" | "timed_out" | "launch_failed" | "execution_error" | "identity_invalid" | "exited" | "nonzero_exit"
-                    | "not_attempted" | "imported" | "draft_saved" | "profile_activated" | "queued" | "in_progress" | "cancellation_requested" | "busy")).unwrap_or("recorded"),
+                    | "not_attempted" | "imported" | "draft_saved" | "profile_activated" | "queued" | "in_progress" | "cancellation_requested" | "busy"
+                    | "observed" | "unavailable" | "state_changed" | "running_after_change" | "repair_failed"
+                    | "repair_incomplete" | "stop_unconfirmed" | "start_unconfirmed")).unwrap_or("recorded"),
                 Err(_) => "rejected",
             };
             let conn = db.lock().await;
