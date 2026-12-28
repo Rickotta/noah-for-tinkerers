@@ -64,7 +64,11 @@ int wmain(int argc, wchar_t **argv) {
         if (can_open(path, GENERIC_READ) || can_open(path, GENERIC_WRITE) || DeleteFileW(path)) return 4;
         blocked++;
     }
-    if (blocked != 5 || !child_blocked() || !network_blocked(port)) return 5;
+    if (blocked != 5) return 5;
+    if (!child_blocked()) return 10;
+    if (!network_blocked(port)) return 11;
+    if (can_open(L"all-packages.txt", GENERIC_READ)) return 12;
+    if (!can_open(L"restricted-packages.txt", GENERIC_READ)) return 13;
     if (GetEnvironmentVariableW(L"NOAH_TEST_SECRET", NULL, 0) ||
         GetEnvironmentVariableW(L"MISTRAL_API_KEY", NULL, 0)) return 6;
     HANDLE outside = CreateFileW(L"unapproved.txt", GENERIC_WRITE, 0, NULL,

@@ -23,10 +23,10 @@ use windows_sys::Win32::{
             ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
             SDDL_REVISION_1,
         },
-        FreeSid, GetTokenInformation,
+        EqualSid, FreeSid, GetTokenInformation,
         Isolation::{CreateAppContainerProfile, DeleteAppContainerProfile},
-        TokenCapabilities, TokenIsAppContainer, TokenIsLessPrivilegedAppContainer, PSID,
-        SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES, TOKEN_QUERY,
+        TokenAppContainerSid, TokenCapabilities, PSID, SECURITY_ATTRIBUTES, SECURITY_CAPABILITIES,
+        TOKEN_APPCONTAINER_INFORMATION, TOKEN_QUERY,
     },
     Storage::FileSystem::{
         CreateDirectoryW, CreateFileW, GetDriveTypeW, GetVolumeInformationByHandleW,
@@ -218,7 +218,14 @@ impl Drop for Workspace {
     fn drop(&mut self) {
         // The container never had directory write/delete rights. Remove only
         // the deterministic files we created, then the now-empty directory.
-        for name in [IMAGE, REPORT, "cpuz.ini", "fixture.txt"] {
+        for name in [
+            IMAGE,
+            REPORT,
+            "cpuz.ini",
+            "fixture.txt",
+            "all-packages.txt",
+            "restricted-packages.txt",
+        ] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -305,6 +312,31 @@ fn run_profile(
             .open(workspace.0.join(name))?
             .write_all(data)?;
     }
+    #[cfg(test)]
+    if config.is_some_and(|(name, _)| name == "fixture.txt") {
+        for (name, group) in [
+            ("all-packages.txt", "S-1-15-2-1"),
+            ("restricted-packages.txt", "S-1-15-2-2"),
+        ] {
+            let descriptor = Descriptor::new(&format!(
+                "D:P(A;;FA;;;OW)(A;;FA;;;SY)(A;;GR;;;WD)(A;;GR;;;{group})"
+            ))?;
+            drop(handle(
+                unsafe {
+                    CreateFileW(
+                        wide(workspace.0.join(name)).as_ptr(),
+                        FILE_GENERIC_WRITE,
+                        0,
+                        &descriptor.0,
+                        CREATE_NEW,
+                        FILE_ATTRIBUTE_NORMAL,
+                        null_mut(),
+                    )
+                },
+                "Cannot create AppContainer group fixture",
+            )?);
+        }
+    }
     let report = workspace.0.join(REPORT);
     // Only this precreated file has a writable ACL and low integrity label.
     // GRGW intentionally omits DELETE, WRITE_DAC and WRITE_OWNER.
@@ -371,36 +403,33 @@ fn environment(directory: &Path) -> Result<Vec<u16>> {
     Ok(entries)
 }
 
-fn verify_token(process: HANDLE) -> Result<()> {
+fn verify_token(process: HANDLE, expected_sid: PSID) -> Result<()> {
     let mut raw = null_mut();
     check(
         unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut raw) },
         "Cannot inspect diagnostic process token",
     )?;
     let token = handle(raw, "Cannot retain diagnostic process token")?;
-    for (class, label) in [
-        (TokenIsAppContainer, "Cannot verify AppContainer membership"),
-        (
-            TokenIsLessPrivilegedAppContainer,
-            "Cannot verify least-privileged AppContainer membership",
-        ),
-    ] {
-        let mut flag = 0u32;
-        let mut length = 0;
-        check(
-            unsafe {
-                GetTokenInformation(
-                    token.as_raw_handle(),
-                    class,
-                    (&mut flag as *mut u32).cast(),
-                    size_of_val(&flag) as u32,
-                    &mut length,
-                )
-            },
-            label,
-        )?;
-        ensure!(length == size_of::<u32>() as u32 && flag != 0, "{label}");
-    }
+    let mut package = [0usize; 16];
+    let mut length = 0;
+    check(
+        unsafe {
+            GetTokenInformation(
+                token.as_raw_handle(),
+                TokenAppContainerSid,
+                package.as_mut_ptr().cast(),
+                size_of_val(&package) as u32,
+                &mut length,
+            )
+        },
+        "Cannot verify the diagnostic AppContainer SID",
+    )?;
+    let package = unsafe { &*package.as_ptr().cast::<TOKEN_APPCONTAINER_INFORMATION>() };
+    ensure!(
+        !package.TokenAppContainer.is_null()
+            && unsafe { EqualSid(package.TokenAppContainer, expected_sid) } != 0,
+        "The diagnostic token has the wrong package identity"
+    );
     let mut length = 0;
     unsafe {
         GetTokenInformation(
@@ -506,7 +535,7 @@ fn run_process(
     let process = handle(proc.hProcess, "Missing diagnostic process handle")?;
     let thread = handle(proc.hThread, "Missing diagnostic thread handle")?;
     let result = (|| {
-        verify_token(process.as_raw_handle())?;
+        verify_token(process.as_raw_handle(), profile.sid)?;
         ensure!(!cancelled.load(Ordering::Acquire), "Diagnostic cancelled");
         ensure!(
             unsafe { ResumeThread(thread.as_raw_handle()) } == 1,
