@@ -44,6 +44,7 @@ jobs:
           if ($plan -notcontains '01-minimal' -or $plan -notcontains '06-tool-strict-false') {
             throw 'The offline diagnostic plan did not contain the expected stages.'
           }
+      - run: pnpm --filter @noah/desktop exec vite build
       - name: Test portable privacy and import on native Windows
         run: |
           $messages = cargo test --locked --release --target x86_64-pc-windows-msvc -p noah-desktop --lib --features tauri/custom-protocol --no-run --message-format json
