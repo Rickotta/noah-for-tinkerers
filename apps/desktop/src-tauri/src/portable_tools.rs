@@ -16,6 +16,11 @@ use sha2::{Digest, Sha256};
 
 use crate::portable::{is_reparse, plain_file, Portable};
 
+#[cfg(windows)]
+mod windows_runner;
+#[cfg(windows)]
+pub(crate) mod runner_tool;
+
 const MAX_FILES: usize = 256;
 const MAX_BINARY: u64 = 512 * 1024 * 1024;
 const MAX_REPORT: u64 = 256 * 1024;
@@ -988,7 +993,7 @@ impl Tool for ExternalReports {
         "external_tool_results"
     }
     fn description(&self) -> &str {
-        "Look up a local diagnostic program by name and read permitted metrics from a staged report. Programs are never launched."
+        "Look up a local diagnostic program and read permitted metrics from an existing report. This lookup never starts a program."
     }
     fn input_schema(&self) -> Value {
         json!({"type":"object","properties":{"name":{"type":"string","maxLength":80}},"required":["name"],"additionalProperties":false})
@@ -1102,7 +1107,7 @@ mod tests {
         );
     }
 
-    fn test_case() -> (tempfile::TempDir, Portable, std::sync::Arc<Catalog>) {
+    pub(super) fn test_case() -> (tempfile::TempDir, Portable, std::sync::Arc<Catalog>) {
         let root = tempfile::tempdir().unwrap();
         fs::write(
             root.path().join(crate::portable::MARKER),

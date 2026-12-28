@@ -393,9 +393,13 @@ pub fn run() {
                 });
                 catalog
             });
+            #[cfg(windows)]
+            let diagnostic_cancelled = Arc::new(std::sync::atomic::AtomicBool::new(false));
             let mut router = ToolRouter::new();
             if let Some((portable, catalog)) = portable.as_ref().zip(portable_catalog.as_ref()) {
                 portable_tools::register(&mut router, portable, Arc::clone(catalog));
+                #[cfg(windows)]
+                portable_tools::runner_tool::register(&mut router, Arc::clone(catalog), Arc::clone(&diagnostic_cancelled));
             } else {
                 let conn = db_arc.blocking_lock();
                 journal::run_file_migrations(&conn, &knowledge_dir)?;
@@ -435,7 +439,7 @@ pub fn run() {
                 Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<bool>>::new()));
 
             let os_context = if is_portable {
-                "Windows portable intervention. Use only the registered read-only diagnostics.".into()
+                "Windows portable intervention. Use only the registered diagnostic operations.".into()
             } else {
                 let machine = machine_context::MachineContext::load_or_gather(&app_dir).to_prompt_string();
                 let snapshot = system_snapshot::SystemSnapshot::load_or_gather(&app_dir).to_prompt_string();
@@ -446,6 +450,8 @@ pub fn run() {
             );
             if is_portable {
                 orchestrator.enable_portable();
+                #[cfg(windows)]
+                orchestrator.share_cancelled_flag(diagnostic_cancelled);
             }
             let cancelled = orchestrator.cancelled_flag();
 

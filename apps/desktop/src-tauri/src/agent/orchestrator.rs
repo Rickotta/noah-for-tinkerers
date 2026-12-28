@@ -277,6 +277,11 @@ impl Orchestrator {
         self.cancelled.clone()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn share_cancelled_flag(&mut self, cancelled: Arc<AtomicBool>) {
+        self.cancelled = cancelled;
+    }
+
     pub(crate) async fn restore_session_if_needed(&mut self, session_id: &str) -> Result<()> {
         if self.sessions.contains_key(session_id) {
             return Ok(());
@@ -1026,11 +1031,11 @@ impl Orchestrator {
 
         // For NeedsApproval tools, request approval from the frontend.
         if tier == SafetyTier::NeedsApproval {
-            let reason = tool_input
-                .get("reason")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string();
+            let reason = if self.portable && tool_name == "external_tool_run" {
+                String::new()
+            } else {
+                tool_input.get("reason").and_then(Value::as_str).unwrap_or("").to_string()
+            };
 
             let approved = self
                 .request_approval(
@@ -1072,13 +1077,17 @@ impl Orchestrator {
         // Keep portable audit entries in the existing journal. Arguments,
         // report contents, and untrusted error strings are excluded.
         let result = tool.execute(tool_input).await;
-        if self.portable && matches!(tool_name, "portable_health" | "external_tool_results") {
+        if self.portable && matches!(tool_name, "portable_health" | "external_tool_results" | "external_tool_run") {
             let status = match &result {
                 Ok(result) => match result.data["status"].as_str() {
                     Some("manual_report") => "manual_report",
                     Some("report_unavailable") => "report_unavailable",
                     Some("detected_manual_only") => "detected_manual_only",
                     Some("unsupported_program") => "unsupported_program",
+                    Some("unsupported_operation") => "unsupported_operation",
+                    Some("qualified_image_required") => "qualified_image_required",
+                    Some("identity_invalid") => "identity_invalid",
+                    Some("confined_run_failed") => "confined_run_failed",
                     _ => "completed",
                 },
                 Err(_) => "rejected",
