@@ -80,6 +80,22 @@ ma non qualifica Windows Sandbox su una macchina cliente. Token limitati,
 Job Object, hash e firme da soli non confinano le letture sul filesystem
 host. [Configurazione Windows Sandbox](https://learn.microsoft.com/windows/security/application-security/application-isolation/windows-sandbox/windows-sandbox-configure-using-wsb-file)
 
+## Prova separata per Windows Sandbox
+
+Su una macchina di laboratorio con Windows Sandbox già disponibile, esegui
+`scripts/test-windows-sandbox-boundary.ps1`. Apri il file `Probe.wsb`
+generato, attendi il risultato, chiudi il guest e ripeti lo script con
+`-Verify` e la directory indicata. La prova usa esclusivamente file
+sintetici, controlla il guest e un processo figlio e verifica che le copie
+sul sistema host siano intatte. La configurazione mappa solo un input in
+lettura e un output dedicato. Rete e reindirizzamenti sono disabilitati.
+
+Il generatore, la sintassi dello script guest e il verificatore sono stati
+provati con un risultato simulato. Il passaggio nel guest richiede ancora
+un Windows client. Questo script non esegue utility diagnostiche di terzi,
+non abilita Windows Sandbox e non autorizza il runner in Noah.
+[Script di collaudo](https://github.com/Rickotta/noah-for-tinkerers/blob/openai-integration/scripts/test-windows-sandbox-boundary.ps1)
+
 ## Collaudo ancora necessario
 
 - Windows 10 x64 su USB NTFS, con e senza WebView2 Evergreen già presente.
