@@ -1182,18 +1182,25 @@ mod tests {
         fs::write(&private, fixture).unwrap();
         let reports = case.directory().join("Reports");
         fs::remove_dir(&reports).unwrap();
-        let status = std::process::Command::new(
-            PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32/cmd.exe"),
-        )
-        .args(["/d", "/c", "mklink", "/J"])
-        .arg(&reports)
-        .arg(protected.path())
-        .status()
-        .unwrap();
+        let powershell = PathBuf::from(std::env::var_os("SystemRoot").unwrap())
+            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
+        let output = std::process::Command::new(powershell)
+            .args([
+                "-NoProfile",
+                "-NonInteractive",
+                "-Command",
+                "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:NOAH_TEST_LINK -Target $env:NOAH_TEST_TARGET | Out-Null",
+            ])
+            .env("NOAH_TEST_LINK", &reports)
+            .env("NOAH_TEST_TARGET", protected.path())
+            .output()
+            .unwrap();
         assert!(
-            status.success(),
-            "The Windows fixture must create a junction"
+            output.status.success(),
+            "The Windows fixture must create a junction: {}",
+            String::from_utf8_lossy(&output.stderr)
         );
+        assert!(is_reparse(&reports.symlink_metadata().unwrap()));
         let tool = ExternalReports {
             directory: reports.clone(),
             catalog: catalog.clone(),
