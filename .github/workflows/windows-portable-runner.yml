@@ -48,6 +48,14 @@ jobs:
           if ($hash -ine 'eed42dab7b8bd8a9b27ab7aedf4ab14d313bd6c9bbeed370b2eb0555b34faf18') { throw 'Unexpected CPU-Z lab archive checksum.' }
           Expand-Archive -LiteralPath $archive -DestinationPath $destination
           $exe = Get-Item -LiteralPath (Join-Path $destination 'cpuz_x64.exe')
+          $mt = Get-ChildItem (Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/bin/*/x64/mt.exe') | Sort-Object FullName | Select-Object -Last 1
+          $manifest = Join-Path $env:RUNNER_TEMP 'NoahLab-CPUZ.manifest'
+          & $mt.FullName -nologo "-inputresource:$($exe.FullName);#1" "-out:$manifest"
+          if ($LASTEXITCODE -eq 0) {
+            [xml]$xml = Get-Content -LiteralPath $manifest -Raw
+            $level = $xml.SelectSingleNode("//*[local-name()='requestedExecutionLevel']")
+            Write-Output "CPU-Z requested execution level: $($level.level)"
+          }
           "executable=$($exe.FullName)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
       - name: Check privacy and process confinement with synthetic files
         run: ./scripts/test-portable-runner.ps1 -Mode Prepare -Fixture (Join-Path $env:RUNNER_TEMP 'NoahRunnerLab')

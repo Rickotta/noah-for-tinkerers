@@ -378,23 +378,32 @@ fn environment(directory: &Path) -> Result<Vec<u16>> {
         n > 3 && windows[1] == u16::from(b':') && staged_home.get(1) == Some(&u16::from(b':')),
         "A drive-letter Windows profile is required"
     );
+    let profile_directory = |name| -> Result<Vec<u16>> {
+        let path = PathBuf::from(std::env::var_os(name).context("Missing Windows profile path")?);
+        ensure!(path.is_absolute(), "Invalid Windows profile path");
+        Ok(path.as_os_str().encode_wide().collect())
+    };
+    let profile = profile_directory("USERPROFILE")?;
+    let local = profile_directory("LOCALAPPDATA")?;
+    let roaming = profile_directory("APPDATA")?;
     let mut system_path = windows[..n].to_vec();
     system_path.extend(r"\System32".encode_utf16());
     let mut entries = Vec::new();
     // AppContainer process creation requires profile variables even with an
-    // explicit block. Supply private staging locations and system directories.
+    // explicit block. Windows uses the three profile locations to initialize
+    // per-package directories. TEMP and TMP remain in the private stage.
     // No parent variables or handles are inherited.
     for (name, value) in [
-        ("APPDATA=", staged_home.as_slice()),
+        ("APPDATA=", roaming.as_slice()),
         ("HOMEDRIVE=", &staged_home[..2]),
         ("HOMEPATH=", &staged_home[2..]),
-        ("LOCALAPPDATA=", staged_home.as_slice()),
+        ("LOCALAPPDATA=", local.as_slice()),
         ("PATH=", system_path.as_slice()),
         ("SystemDrive=", &windows[..2]),
         ("SystemRoot=", &windows[..n]),
         ("TEMP=", staged_home.as_slice()),
         ("TMP=", staged_home.as_slice()),
-        ("USERPROFILE=", staged_home.as_slice()),
+        ("USERPROFILE=", profile.as_slice()),
         ("WINDIR=", &windows[..n]),
     ] {
         entries.extend(name.encode_utf16().chain(value.iter().copied()).chain([0]));
