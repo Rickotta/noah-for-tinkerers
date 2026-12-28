@@ -135,3 +135,34 @@ non abilita Windows Sandbox e non autorizza il runner in Noah.
 [ZIP portatile](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-11215d8ae42f/Noah-Portable-Windows-x64.zip) ·
 [Installer](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-11215d8ae42f/Noah-Trial-Windows-x64-setup.exe) ·
 [Checksum SHA-256](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-11215d8ae42f/SHA256SUMS.txt)
+
+## Verifiche della build `a958106885b8`
+
+- Su Windows Server 2025 x64 sono passati tutti e sette i test nativi
+  del catalogo. Con file sintetici, Noah ha rifiutato junction, hard link,
+  stream NTFS alternativi e voci ZIP pericolose. Ha invalidato l'impronta
+  di un EXE sostituito e ha proiettato i report senza includere i dati
+  riservati inseriti nei file di prova.
+  [Log Windows](https://github.com/Rickotta/noah-for-tinkerers/actions/runs/52241298814)
+- Compilazione MSVC, pacchetto NSIS con WebView2 offline e ZIP con
+  WebView2 Fixed Version completati. Il runner Windows ha avviato lo ZIP
+  estratto in un percorso con spazi e Unicode, ha creato il journal
+  portatile e ha caricato WebView2 dalla directory del pacchetto.
+- I due file scaricati dal fork corrispondono ai checksum SHA-256
+  pubblicati. Entrambi gli eseguibili sono x64 e contengono il commit
+  `a958106885b86bff1a86deda1cc8ead90cd1a6f6`. L'installer contiene il
+  programma di installazione offline di WebView2 e lo ZIP contiene il
+  runtime Fixed Version `159.0.4402.72` e directory dati vuote.
+- La suite Rust su Linux ha riportato 274 test superati e due fallimenti
+  preesistenti nei playbook (`test_builtin_playbooks_not_stale` e
+  `test_reload_picks_up_new_playbooks`). Tutti e sei i test del catalogo
+  portatile su Linux sono passati. Sono passati anche 26 test frontend
+  mirati, il controllo TypeScript, la build frontend e il controllo del
+  codice e dei test per il target Windows x64 GNU.
+- I test dei provider usano server simulati. Il collaudo di Windows Sandbox
+  con un processo figlio, il test su USB fisica con Windows 10 e 11
+  e la prova con le API reali di Mistral Nano e Flash restano aperti.
+
+[ZIP portatile](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-a958106885b8/Noah-Portable-Windows-x64.zip) ·
+[Installer offline](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-a958106885b8/Noah-Trial-Windows-x64-setup.exe) ·
+[Checksum SHA-256](https://github.com/Rickotta/noah-for-tinkerers/releases/download/windows-trial-a958106885b8/SHA256SUMS.txt)
