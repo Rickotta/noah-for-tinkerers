@@ -55,9 +55,10 @@ if ($Mode -ne 'CpuZ') {
     Enter-VsDevShell -VsInstallPath $vs -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64' | Out-Null
     Push-Location $Fixture
     try {
-        & cl.exe /nologo /W4 /O2 /MT (Join-Path $PSScriptRoot 'portable-runner-probe.c') /Fe:probe.exe /link ws2_32.lib
+        & cl.exe /nologo /W4 /O1 /GS- (Join-Path $PSScriptRoot 'portable-runner-probe.c') /Fe:probe.exe /link /NODEFAULTLIB /SUBSYSTEM:CONSOLE /ENTRY:ProbeEntry kernel32.lib
         if ($LASTEXITCODE -ne 0) { throw 'Failed to compile the synthetic access probe.' }
     } finally { Pop-Location }
+    Write-Output "Windows probe host session: $((Get-Process -Id $PID).SessionId), interactive: $([Environment]::UserInteractive)"
     $env:NOAH_PORTABLE_PROBE = $probe
     $env:NOAH_TEST_SECRET = 'synthetic-only'
     try { Invoke-ProbeTests } finally {
